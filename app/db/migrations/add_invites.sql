@@ -1,3 +1,4 @@
+
 create table invites(
     code text primary key, 
     household_id uuid not null references households(id) on delete cascade, 

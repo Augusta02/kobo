@@ -8,6 +8,7 @@ import Card from '../components/Card';
 import Avatar from '../components/Avatar';
 import BackButton from '../components/BackButton';
 import PrimaryButton from '../components/PrimaryButton';
+import BalancePill from '../components/BalancePill';
 import { useAuth } from '../lib/AuthContext';
 import { api } from '../lib/apiClient';
 import { auth } from '../lib/firebase';
@@ -295,9 +296,14 @@ export default function LogExpenseScreen() {
               return (
                 <View key={m.id} style={styles.splitRow}>
                   <Text style={styles.splitName}>{m.display_name}</Text>
-                  <Text style={isYou ? styles.splitPaid : styles.splitOwes}>
-                    ₦{Math.round(share).toLocaleString()} · {isYou ? 'you paid' : 'owes you'}
-                  </Text>
+                  <View style={styles.splitAmountWrap}>
+                    <BalancePill
+                      amount={`₦${Math.round(share).toLocaleString()}`}
+                      direction={isYou ? 'neutral' : 'in'}
+                      size="sm"
+                    />
+                    <Text style={styles.splitCaption}>{isYou ? 'you paid' : 'owes you'}</Text>
+                  </View>
                 </View>
               );
             })}
@@ -488,15 +494,14 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.textSecondary,
   },
-  splitPaid: {
-    fontFamily: fontFamily.bold,
-    fontSize: 14,
-    color: colors.success,
+  splitAmountWrap: {
+    alignItems: 'flex-end',
+    gap: 2,
   },
-  splitOwes: {
-    fontFamily: fontFamily.bold,
-    fontSize: 14,
-    color: colors.success,
+  splitCaption: {
+    fontFamily: fontFamily.regular,
+    fontSize: 11,
+    color: colors.textSecondary,
   },
   splitOut: {
     fontFamily: fontFamily.regular,

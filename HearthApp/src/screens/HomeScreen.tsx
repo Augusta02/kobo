@@ -1,13 +1,15 @@
 import { useState, useCallback } from 'react';
-import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '../lib/AuthContext';
 import Card from '../components/Card';
 import Avatar from '../components/Avatar';
+import AvatarStack from '../components/AvatarStack';
 import IconBadge from '../components/IconBadge';
 import MoneyText from '../components/MoneyText';
+import BalancePill from '../components/BalancePill';
 import { colors, fontFamily, spacing, radius } from '../theme';
 import { api } from '../lib/apiClient';
 
@@ -62,9 +64,16 @@ function dueLabel(isDue: boolean, daysAway: number | null) {
   return '';
 }
 
+const quickActions = [
+  { label: 'Bills', icon: 'credit-card' as const, tone: 'primary' as const, screen: 'Bills' },
+  { label: 'Rotations', icon: 'refresh-cw' as const, tone: 'secondary' as const, screen: 'Rotations' },
+  { label: 'Goals', icon: 'target' as const, tone: 'success' as const, screen: 'Goals' },
+  { label: 'Invite', icon: 'user-plus' as const, tone: 'warning' as const, screen: 'Invite' },
+];
+
 export default function HomeScreen() {
   const navigation = useNavigation();
-  const { household, member, members, signOut } = useAuth();
+  const { household, member, members, allMembers, signOut } = useAuth();
   const [bills, setBills] = useState<Bill[]>([]);
   const [billBalances, setBillBalances] = useState<BillBalance[]>([]);
   const [rotations, setRotations] = useState<Rotation[]>([]);
@@ -99,16 +108,20 @@ export default function HomeScreen() {
   );
 
   function displayNameFor(memberId: string | null) {
-    return members.find((m) => m.id === memberId)?.display_name ?? 'Unknown';
+    const found = allMembers.find((m) => m.id === memberId);
+    if (!found) return 'Unknown';
+    return found.left_at ? `${found.display_name} (left)` : found.display_name;
   }
 
   const myBalances = balances.filter(
     (b) => b.from_member_id === member?.id || b.to_member_id === member?.id
   );
-  const netBalance = myBalances.reduce((sum, b) => {
-    const amount = Number(b.amount);
-    return sum + (b.to_member_id === member?.id ? amount : -amount);
-  }, 0);
+
+  const owedToMe = myBalances.filter((b) => b.to_member_id === member?.id);
+  const iOwe = myBalances.filter((b) => b.from_member_id === member?.id);
+
+  const owedToMeTotal = owedToMe.reduce((sum, b) => sum + Number(b.amount), 0);
+  const iOweTotal = iOwe.reduce((sum, b) => sum + Number(b.amount), 0);
 
   async function handleSettleBillSplit(billId: string, debtorMemberId: string) {
     if (!household) return;
@@ -119,7 +132,40 @@ export default function HomeScreen() {
       console.error('Failed to settle bill split', err);
     }
   }
-  
+
+  function handleMarkSettled(otherMemberId: string, amount: number, youAreOwed: boolean) {
+    if (!household || !member) return;
+    const otherName = displayNameFor(otherMemberId);
+    const fromId = youAreOwed ? otherMemberId : member.id;
+    const toId = youAreOwed ? member.id : otherMemberId;
+
+    Alert.alert(
+      'Mark settled',
+      youAreOwed
+        ? `Record that ${otherName} paid you ₦${Math.round(amount).toLocaleString()}? This won't move any money — it just updates the balance here.`
+        : `Record that you paid ${otherName} ₦${Math.round(amount).toLocaleString()}? This won't move any money — it just updates the balance here.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Mark settled',
+          onPress: async () => {
+            try {
+              await api.post(`/households/${household.id}/settlements`, {
+                from_member_id: fromId,
+                to_member_id: toId,
+                amount,
+              });
+              loadData();
+            } catch (err) {
+              console.error('Failed to record settlement', err);
+              Alert.alert('Error', 'Could not record this as settled. Try again.');
+            }
+          },
+        },
+      ]
+    );
+  }
+
   const myBillBalances = billBalances.filter(
     (b) => b.from_member_id === member?.id || b.to_member_id === member?.id
   );
@@ -132,6 +178,24 @@ export default function HomeScreen() {
     .filter((b) => b.next_due_date)
     .sort((a, b) => new Date(a.next_due_date!).getTime() - new Date(b.next_due_date!).getTime())
     .slice(0, 2);
+
+  function BalanceRow({ otherId, amount, youAreOwed }: { otherId: string; amount: number; youAreOwed: boolean }) {
+    const otherName = displayNameFor(otherId);
+    return (
+      <View style={styles.balancePersonRow}>
+        <View style={styles.balancePersonLeft}>
+          <Avatar initial={otherName.charAt(0).toUpperCase()} variant="tint" size={36} />
+          <Text style={styles.balanceName}>{otherName}</Text>
+        </View>
+        <View style={styles.balancePersonRight}>
+          <BalancePill amount={formatNaira(amount)} direction={youAreOwed ? 'in' : 'out'} size="sm" />
+          <Pressable onPress={() => handleMarkSettled(otherId, amount, youAreOwed)} style={styles.settleLinkWrap}>
+            <Text style={styles.settleLink}>Mark settled</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -150,40 +214,66 @@ export default function HomeScreen() {
           <ActivityIndicator color={colors.primary} style={{ marginVertical: spacing.lg }} />
         ) : (
           <>
-            <Card style={styles.balanceCard}>
-              <Text style={styles.balanceLabel}>Your balance</Text>
-              <MoneyText
-                amount={formatNaira(Math.abs(netBalance))}
-                direction={netBalance >= 0 ? 'in' : 'out'}
-                size={32}
-                style={styles.balanceAmount}
-              />
-              {myBalances.length === 0 && (
-                <Text style={styles.balanceLine}>You're settled up.</Text>
-              )}
-              {myBalances.map((b, index) => {
-                const youAreOwed = b.to_member_id === member?.id;
-                const otherId = youAreOwed ? b.from_member_id : b.to_member_id;
-                return (
-                  <View key={index} style={styles.balanceRow}>
-                    <Text style={styles.balanceLine}>
-                      {youAreOwed ? `${displayNameFor(otherId)} owes you` : `You owe ${displayNameFor(otherId)}`}
-                    </Text>
-                    <MoneyText
-                      amount={formatNaira(Number(b.amount))}
-                      direction={youAreOwed ? 'in' : 'out'}
-                      size={14}
-                    />
+            <Card style={styles.overviewCard}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardHeaderLeft}>
+                  <IconBadge tone="success" size={40}>
+                    <Feather name="arrow-down-left" size={18} color={colors.success} />
+                  </IconBadge>
+                  <Text style={styles.cardTitle}>You're owed</Text>
+                </View>
+                <BalancePill amount={formatNaira(owedToMeTotal)} direction="in" size="lg" />
+              </View>
+              {owedToMe.length === 0 ? (
+                <Text style={styles.emptyRowText}>No one owes you right now.</Text>
+              ) : (
+                owedToMe.map((b, index) => (
+                  <View key={index} style={index > 0 && styles.rowDivider}>
+                    <BalanceRow otherId={b.from_member_id} amount={Number(b.amount)} youAreOwed />
                   </View>
-                );
-              })}
+                ))
+              )}
             </Card>
 
-            
+            <Card style={styles.overviewCard}>
+              <View style={styles.cardHeaderRow}>
+                <View style={styles.cardHeaderLeft}>
+                  <IconBadge tone="error" size={40}>
+                    <Feather name="arrow-up-right" size={18} color={colors.error} />
+                  </IconBadge>
+                  <Text style={styles.cardTitle}>You owe</Text>
+                </View>
+                <BalancePill amount={formatNaira(iOweTotal)} direction="out" size="lg" />
+              </View>
+              {iOwe.length === 0 ? (
+                <Text style={styles.emptyRowText}>You're all settled up.</Text>
+              ) : (
+                iOwe.map((b, index) => (
+                  <View key={index} style={index > 0 && styles.rowDivider}>
+                    <BalanceRow otherId={b.to_member_id} amount={Number(b.amount)} youAreOwed={false} />
+                  </View>
+                ))
+              )}
+            </Card>
+
+            <View style={styles.quickRow}>
+              {quickActions.map((action) => (
+                <Pressable
+                  key={action.label}
+                  style={styles.quickItem}
+                  onPress={() => navigation.navigate(action.screen as never)}
+                >
+                  <IconBadge tone={action.tone} size={48}>
+                    <Feather name={action.icon} size={20} color={colors[action.tone]} />
+                  </IconBadge>
+                  <Text style={styles.quickLabel}>{action.label}</Text>
+                </Pressable>
+              ))}
+            </View>
 
             {myBillBalances.length > 0 && (
-              <Card style={styles.balanceCard}>
-                <Text style={styles.balanceLabel}>Bills</Text>
+              <Card style={styles.overviewCard}>
+                <Text style={styles.cardTitle}>Bills</Text>
                 {myBillBalances.map((b, index) => {
                   const youAreOwed = b.to_member_id === member?.id;
                   const otherId = youAreOwed ? b.from_member_id : b.to_member_id;
@@ -193,10 +283,10 @@ export default function HomeScreen() {
                         <Text style={styles.balanceLine}>
                           {youAreOwed ? `${displayNameFor(otherId)} owes you` : `You owe ${displayNameFor(otherId)}`}
                         </Text>
-                        <MoneyText
+                        <BalancePill
                           amount={formatNaira(Number(b.amount))}
                           direction={youAreOwed ? 'in' : 'out'}
-                          size={14}
+                          size="sm"
                         />
                       </View>
                       <Text style={styles.billBalanceTag}>{b.bill_name}</Text>
@@ -211,29 +301,45 @@ export default function HomeScreen() {
               </Card>
             )}
 
-            
-
             {upcomingRotation && (
               <>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>This week</Text>
                 </View>
-                <Card style={styles.rowCard}>
-                  <IconBadge tone="secondary">
-                    <Feather name="refresh-cw" size={18} color={colors.secondary} />
-                  </IconBadge>
-                  <View style={styles.rowBody}>
-                    <Text style={styles.rowTitle}>{upcomingRotation.name}</Text>
-                    <Text style={styles.rowSubtitle}>
-                      {displayNameFor(upcomingRotation.current_member_id)}'s turn ·{' '}
-                      {dueLabel(upcomingRotation.is_due, daysUntil(upcomingRotation.next_due_date))}
-                    </Text>
+                <Card style={styles.listCard}>
+                  <View style={styles.listCardTop}>
+                    <IconBadge tone="secondary">
+                      <Feather name="refresh-cw" size={18} color={colors.secondary} />
+                    </IconBadge>
+                    <View style={styles.rowBody}>
+                      <Text style={styles.rowTitle}>{upcomingRotation.name}</Text>
+                      <Text style={styles.rowSubtitle}>
+                        {dueLabel(upcomingRotation.is_due, daysUntil(upcomingRotation.next_due_date))}
+                      </Text>
+                    </View>
+                    <Avatar
+                      initial={displayNameFor(upcomingRotation.current_member_id).charAt(0).toUpperCase()}
+                      variant="solid"
+                      size={34}
+                    />
                   </View>
-                  <Avatar
-                    initial={displayNameFor(upcomingRotation.current_member_id).charAt(0).toUpperCase()}
-                    variant="solid"
-                    size={34}
-                  />
+                  <View style={styles.listCardBottom}>
+                    <Text style={styles.sharingText}>
+                      {displayNameFor(upcomingRotation.current_member_id)}'s turn
+                    </Text>
+                    <View style={styles.sharingRight}>
+                      <Text style={styles.sharingCount}>
+                        {upcomingRotation.participant_ids.length} people
+                      </Text>
+                      <AvatarStack
+                        people={upcomingRotation.participant_ids.map((id) => ({
+                          id,
+                          initial: displayNameFor(id).charAt(0).toUpperCase(),
+                        }))}
+                        size={24}
+                      />
+                    </View>
+                  </View>
                 </Card>
               </>
             )}
@@ -307,16 +413,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  balanceCard: {
+  overviewCard: {
     gap: spacing.sm,
   },
-  balanceLabel: {
-    fontFamily: fontFamily.medium,
-    fontSize: 12.5,
-    color: colors.textSecondary,
+  cardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
-  balanceAmount: {
-    marginBottom: spacing.xs,
+  cardHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  cardTitle: {
+    fontFamily: fontFamily.extrabold,
+    fontSize: 16,
+    color: colors.textPrimary,
+  },
+  emptyRowText: {
+    fontFamily: fontFamily.regular,
+    fontSize: 13.5,
+    color: colors.textSecondary,
   },
   balanceRow: {
     flexDirection: 'row',
@@ -328,19 +446,62 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.textPrimary,
   },
-    billBalanceRow: {
+  rowDivider: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    marginTop: spacing.xs,
+    paddingTop: spacing.xs,
+  },
+  balancePersonRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: spacing.xs,
+  },
+  balancePersonLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    flex: 1,
+  },
+  balanceName: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 14,
+    color: colors.textPrimary,
+  },
+  balancePersonRight: {
+    alignItems: 'flex-end',
+    gap: 4,
+  },
+  settleLinkWrap: {
+    marginTop: 2,
+  },
+  settleLink: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 12,
+    color: colors.primary,
+  },
+  quickRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  quickItem: {
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  quickLabel: {
+    fontFamily: fontFamily.medium,
+    fontSize: 11.5,
+    color: colors.textSecondary,
+  },
+  billBalanceRow: {
     marginBottom: spacing.sm,
   },
   billBalanceTag: {
     fontFamily: fontFamily.regular,
     fontSize: 11.5,
     color: colors.textSecondary,
-    marginTop: 2,
-  },
-  settleLink: {
-    fontFamily: fontFamily.semibold,
-    fontSize: 12.5,
-    color: colors.primary,
     marginTop: 4,
   },
   sectionHeader: {
@@ -355,6 +516,37 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
+  },
+  listCard: {
+    gap: spacing.sm,
+  },
+  listCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  listCardBottom: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: spacing.sm,
+  },
+  sharingText: {
+    fontFamily: fontFamily.regular,
+    fontSize: 12.5,
+    color: colors.textSecondary,
+  },
+  sharingRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  sharingCount: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 11.5,
+    color: colors.textSecondary,
   },
   rowBody: {
     flex: 1,

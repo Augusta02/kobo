@@ -176,6 +176,9 @@ async def complete_rotation(rotation_id: UUID, payload: RotationComplete, uid: s
         # advance, so it's still their turn again next cycle.
         completed_by = payload.completed_by_member_id or current_member_id
 
+        if completed_by not in participant_ids:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "completed_by_member_id must be a participant in this rotation")
+
         history = await conn.fetchrow(
             "insert into rotation_history (rotation_id, member_id, amount) values ($1, $2, $3) returning id",
             rotation_id, completed_by, payload.amount,

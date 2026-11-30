@@ -19,7 +19,10 @@ MIGRATION_ORDER = [
     "add_rotations.sql",
     "add_goals.sql",
     "add_device_tokens.sql",
-    "rotation_remind_and_split.sql"
+    "rotation_remind_and_split.sql",
+    "add_invite_name.sql",
+    "member_left_at.sql",
+    "add_settlements.sql",
 
 ]
 
@@ -54,4 +57,4 @@ async def run_migrations() -> None:
 
 if __name__ == "__main__":
     asyncio.run(run_migrations())
-asyncio.run(run_migrations())
+# asyncio.run(run_migrations())

@@ -5,10 +5,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import Card from '../components/Card';
 import IconBadge from '../components/IconBadge';
-import Avatar from '../components/Avatar';
-import { colors, fontFamily, spacing, radius } from '../theme';
+import AvatarStack from '../components/AvatarStack';
+import PrimaryButton from '../components/PrimaryButton';
+import { colors, fontFamily, spacing } from '../theme';
 import { useAuth } from '../lib/AuthContext';
 import { api } from '../lib/apiClient';
+import { daysUntil, dueLabel, isDueSoon } from '../lib/dueDate';
 
 type Rotation = {
   id: string;
@@ -106,7 +108,6 @@ export default function RotationsScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.title}>Rotations</Text>
-        <Text style={styles.subtitle}>Shared duties, taken in turns</Text>
 
         {loading && <ActivityIndicator color={colors.primary} style={{ marginVertical: spacing.lg }} />}
 
@@ -118,54 +119,64 @@ export default function RotationsScreen() {
 
         {!loading &&
           !error &&
-          rotations.map((rotation, index) => (
-            <Card key={rotation.id} style={styles.rotationCard}>
-              <View style={styles.rotationHeader}>
-                <IconBadge tone={index % 2 === 0 ? 'secondary' : 'primary'}>
-                  <Feather
-                    name="refresh-cw"
-                    size={18}
-                    color={index % 2 === 0 ? colors.secondary : colors.primary}
-                  />
-                </IconBadge>
-                <View style={styles.rotationBody}>
-                  <Text style={styles.rotationTitle}>{rotation.name}</Text>
-                  <Text style={styles.rotationSubtitle}>
-                    every {rotation.num_days} days · {displayNameFor(rotation.current_member_id)}'s turn
-                    {rotation.is_due ? ' · due now' : ''}
-                  </Text>
-                </View>
-                <Pressable
-                  onPress={() => (navigation as any).navigate('EditRotation', { rotation })}
-                  hitSlop={8}
-                  style={{ marginRight: spacing.sm }}
-                >
-                  <Feather name="edit-2" size={18} color={colors.textSecondary} />
-                </Pressable>
-                <Pressable onPress={() => handleDeleteRotation(rotation.id, rotation.name)} hitSlop={8}>
-                  <Feather name="trash-2" size={18} color={colors.textSecondary} />
-                </Pressable>
-              </View>
-              <View style={styles.avatarStack}>
-                {rotation.participant_ids.map((memberId) => (
-                  <Avatar
-                    key={memberId}
-                    initial={displayNameFor(memberId).charAt(0).toUpperCase()}
-                    variant={memberId === rotation.current_member_id ? 'solid' : 'tint'}
-                    size={32}
-                  />
-                ))}
-              </View>
-              <Pressable onPress={() => handleCompleteTurn(rotation)}>
-                <Text style={styles.completeLink}>Mark {displayNameFor(rotation.current_member_id)}'s turn done</Text>
-              </Pressable>
-            </Card>
-          ))}
+          rotations.map((rotation, index) => {
+            const daysAway = daysUntil(rotation.next_due_date);
+            const urgent = isDueSoon(rotation.is_due, daysAway);
+            const countdownText = rotation.next_due_date ? dueLabel(rotation.is_due, daysAway) : null;
 
-        <Pressable style={styles.addButton} onPress={() => navigation.navigate('CreateRotation' as never)}>
-          <Feather name="plus" size={16} color={colors.primary} />
-          <Text style={styles.addLabel}>Add</Text>
-        </Pressable>
+            return (
+              <Card key={rotation.id} style={styles.rotationCard}>
+                <View style={styles.rotationHeader}>
+                  <IconBadge tone={index % 2 === 0 ? 'secondary' : 'primary'}>
+                    <Feather
+                      name="refresh-cw"
+                      size={18}
+                      color={index % 2 === 0 ? colors.secondary : colors.primary}
+                    />
+                  </IconBadge>
+                  <View style={styles.rotationBody}>
+                    <Text style={styles.rotationTitle}>{rotation.name}</Text>
+                    <Text style={styles.rotationSubtitle}>
+                      {displayNameFor(rotation.current_member_id)}'s turn
+                      {countdownText ? (
+                        <>
+                          {' · '}
+                          <Text style={urgent ? styles.dueTextUrgent : styles.dueTextNormal}>{countdownText}</Text>
+                        </>
+                      ) : null}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => (navigation as any).navigate('EditRotation', { rotation })}
+                    hitSlop={8}
+                    style={{ marginRight: spacing.sm }}
+                  >
+                    <Feather name="edit-2" size={18} color={colors.textSecondary} />
+                  </Pressable>
+                  <Pressable onPress={() => handleDeleteRotation(rotation.id, rotation.name)} hitSlop={8}>
+                    <Feather name="trash-2" size={18} color={colors.textSecondary} />
+                  </Pressable>
+                </View>
+
+                <View style={styles.sharingRow}>
+                  <Text style={styles.sharingText}>{rotation.participant_ids.length} people</Text>
+                  <AvatarStack
+                    people={rotation.participant_ids.map((id) => ({
+                      id,
+                      initial: displayNameFor(id).charAt(0).toUpperCase(),
+                    }))}
+                    size={28}
+                  />
+                </View>
+
+                <Pressable onPress={() => handleCompleteTurn(rotation)}>
+                  <Text style={styles.completeLink}>Mark {displayNameFor(rotation.current_member_id)}'s turn done</Text>
+                </Pressable>
+              </Card>
+            );
+          })}
+
+        <PrimaryButton label="Add a rotation" onPress={() => navigation.navigate('CreateRotation' as never)} />
       </ScrollView>
     </SafeAreaView>
   );
@@ -185,13 +196,6 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.extrabold,
     fontSize: 22,
     color: colors.textPrimary,
-  },
-  subtitle: {
-    fontFamily: fontFamily.regular,
-    fontSize: 12.5,
-    color: colors.textSecondary,
-    marginTop: 2,
-    marginBottom: spacing.sm,
   },
   errorText: {
     fontFamily: fontFamily.regular,
@@ -219,7 +223,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   rotationTitle: {
-    fontFamily: fontFamily.semibold,
+    fontFamily: fontFamily.bold,
     fontSize: 15,
     color: colors.textPrimary,
   },
@@ -229,29 +233,32 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginTop: 2,
   },
-  avatarStack: {
+  dueTextNormal: {
+    fontFamily: fontFamily.regular,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  dueTextUrgent: {
+    fontFamily: fontFamily.bold,
+    fontSize: 12,
+    color: colors.error,
+  },
+  sharingRow: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: spacing.sm,
+  },
+  sharingText: {
+    fontFamily: fontFamily.regular,
+    fontSize: 12.5,
+    color: colors.textSecondary,
   },
   completeLink: {
     fontFamily: fontFamily.semibold,
     fontSize: 13,
-    color: colors.primary,
-  },
-  addButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.xs,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    borderRadius: radius.button,
-    paddingVertical: 13,
-    marginTop: spacing.sm,
-  },
-  addLabel: {
-    fontFamily: fontFamily.semibold,
-    fontSize: 14,
     color: colors.primary,
   },
 });

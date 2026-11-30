@@ -1,9 +1,11 @@
 import { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Feather } from '@expo/vector-icons';
 import Card from '../components/Card';
+import IconBadge from '../components/IconBadge';
+import StatusChip from '../components/StatusChip';
 import PrimaryButton from '../components/PrimaryButton';
 import { colors, fontFamily, spacing, radius } from '../theme';
 import { useAuth } from '../lib/AuthContext';
@@ -55,6 +57,7 @@ export default function GoalsScreen() {
 
   const nameFor = (memberId: string) =>
     members.find((m) => m.id === memberId)?.display_name ?? 'Someone';
+
   function handleDeleteGoal(goalId: string, goalName: string) {
     Alert.alert(
       'Delete goal',
@@ -82,34 +85,41 @@ export default function GoalsScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.title}>Goals</Text>
-        <Text style={styles.subtitle}>Saving together</Text>
 
         {loading ? (
           <ActivityIndicator color={colors.primary} />
         ) : goals.length === 0 ? (
           <Text style={styles.emptyText}>No goals yet — start one below.</Text>
         ) : (
-          goals.map((goal) => {
+          goals.map((goal, index) => {
             return (
               <Card key={goal.id} style={styles.goalCard}>
                 <View style={styles.goalHeaderRow}>
-                  <Text style={styles.goalName}>{goal.name}</Text>
-                  <View style={styles.goalHeaderIcons}>
-                    <Pressable
-                      onPress={() => (navigation as any).navigate('EditGoal', { goal })}
-                      hitSlop={8}
-                      style={styles.iconSpacing}
-                    >
-                      <Feather name="edit-2" size={16} color={colors.textSecondary} />
-                    </Pressable>
-                    <Pressable onPress={() => handleDeleteGoal(goal.id, goal.name)} hitSlop={8}>
-                      <Feather name="trash-2" size={16} color={colors.textSecondary} />
-                    </Pressable>
+                  <IconBadge tone={index % 2 === 0 ? 'success' : 'secondary'}>
+                    <Feather
+                      name="target"
+                      size={18}
+                      color={index % 2 === 0 ? colors.success : colors.secondary}
+                    />
+                  </IconBadge>
+                  <View style={styles.goalBody}>
+                    <Text style={styles.goalName}>{goal.name}</Text>
+                    <Text style={styles.goalTarget}>
+                      {formatMoney(goal.total_saved)} of {formatMoney(goal.target_amount)}
+                    </Text>
                   </View>
+                  {goal.is_complete && <StatusChip label="Complete" tone="success" />}
+                  <Pressable
+                    onPress={() => (navigation as any).navigate('EditGoal', { goal })}
+                    hitSlop={8}
+                    style={styles.iconSpacing}
+                  >
+                    <Feather name="edit-2" size={16} color={colors.textSecondary} />
+                  </Pressable>
+                  <Pressable onPress={() => handleDeleteGoal(goal.id, goal.name)} hitSlop={8}>
+                    <Feather name="trash-2" size={16} color={colors.textSecondary} />
+                  </Pressable>
                 </View>
-                <Text style={styles.goalTarget}>
-                  {formatMoney(goal.total_saved)} of {formatMoney(goal.target_amount)}
-                </Text>
 
                 <View style={styles.progressTrack}>
                   {goal.participants.map((participant) => {
@@ -149,12 +159,10 @@ export default function GoalsScreen() {
 
         <PrimaryButton label="Add a contribution" onPress={() => navigation.navigate('AddContribution' as never)} />
         <Pressable
-          style={{ alignItems: 'center', paddingVertical: 10 }}
+          style={styles.newGoalLinkWrap}
           onPress={() => navigation.navigate('CreateGoal' as never)}
         >
-          <Text style={{ fontFamily: fontFamily.semibold, fontSize: 14, color: colors.primary }}>
-            + Start a new goal
-          </Text>
+          <Text style={styles.newGoalLink}>+ Start a new goal</Text>
         </Pressable>
       </ScrollView>
     </SafeAreaView>
@@ -162,15 +170,42 @@ export default function GoalsScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.lg, paddingBottom: spacing.xxl * 2, gap: spacing.md },
-  title: { fontFamily: fontFamily.extrabold, fontSize: 22, color: colors.textPrimary },
-  subtitle: { fontFamily: fontFamily.regular, fontSize: 12.5, color: colors.textSecondary, marginTop: 2, marginBottom: spacing.sm },
-  emptyText: { fontFamily: fontFamily.regular, fontSize: 13, color: colors.textSecondary, textAlign: 'center', paddingVertical: spacing.lg },
-  goalCard: { gap: spacing.sm },
-  goalName: { fontFamily: fontFamily.bold, fontSize: 17, color: colors.textPrimary },
-  goalTarget: { fontFamily: fontFamily.regular, fontSize: 12.5, color: colors.textSecondary, marginBottom: spacing.xs },
-    progressTrack: {
+  safe: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  content: {
+    padding: spacing.lg,
+    paddingBottom: spacing.xxl * 2,
+    gap: spacing.md,
+  },
+  title: {
+    fontFamily: fontFamily.extrabold,
+    fontSize: 22,
+    color: colors.textPrimary,
+  },
+  emptyText: {
+    fontFamily: fontFamily.regular,
+    fontSize: 13,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    paddingVertical: spacing.lg,
+  },
+  goalCard: {
+    gap: spacing.sm,
+  },
+  goalName: {
+    fontFamily: fontFamily.bold,
+    fontSize: 15,
+    color: colors.textPrimary,
+  },
+  goalTarget: {
+    fontFamily: fontFamily.regular,
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  progressTrack: {
     flexDirection: 'row',
     height: 8,
     gap: 2,
@@ -186,22 +221,54 @@ const styles = StyleSheet.create({
     backgroundColor: colors.primary,
     borderRadius: radius.full,
   },
-  breakdown: { marginTop: spacing.sm, gap: spacing.sm },
-  breakdownRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  personName: { fontFamily: fontFamily.regular, fontSize: 14, color: colors.textPrimary },
-  personNameMuted: { fontFamily: fontFamily.regular, fontSize: 14, color: colors.textSecondary },
-  personShare: { fontFamily: fontFamily.semibold, fontSize: 13, color: colors.textSecondary },
-  personShareDone: { fontFamily: fontFamily.semibold, fontSize: 13, color: colors.success },
+  breakdown: {
+    marginTop: spacing.sm,
+    gap: spacing.sm,
+  },
+  breakdownRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  personName: {
+    fontFamily: fontFamily.regular,
+    fontSize: 14,
+    color: colors.textPrimary,
+  },
+  personNameMuted: {
+    fontFamily: fontFamily.regular,
+    fontSize: 14,
+    color: colors.textSecondary,
+  },
+  personShare: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 13,
+    color: colors.textSecondary,
+  },
+  personShareDone: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 13,
+    color: colors.success,
+  },
   goalHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: spacing.md,
   },
-  goalHeaderIcons: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  goalBody: {
+    flex: 1,
   },
   iconSpacing: {
     marginRight: spacing.sm,
+    marginLeft: spacing.sm,
+  },
+  newGoalLinkWrap: {
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  newGoalLink: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 14,
+    color: colors.primary,
   },
 });

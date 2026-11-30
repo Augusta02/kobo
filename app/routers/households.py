@@ -4,11 +4,24 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, status
 from app.core.security import get_current_user
 from app.db.pool import get_pool
-from app.schemas.household import HouseholdCreate, HouseholdOut, InviteAccept, InviteOut, MemberOut, BalanceOut
+from app.schemas.household import HouseholdCreate, HouseholdOut, InviteAccept, InviteCreate, InviteOut, MemberOut, BalanceOut, OutstandingDebtOut, SettlementCreate
 from app.services.balances import simplify_debts
+from app.services.splitting import split_amount
 
 
 router = APIRouter(tags=['households'])
+
+async def _assert_household_members(conn, household_id, member_ids) -> None:
+    if not member_ids:
+        return
+    rows = await conn.fetch(
+        "SELECT id FROM members WHERE household_id=$1 AND id = ANY($2::uuid[])",
+        household_id, list(member_ids),
+    )
+    found_ids = {r["id"] for r in rows}
+    missing = set(member_ids) - found_ids
+    if missing:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Both people must be members of this household")
 
 @router.get("/households/me", response_model=list[HouseholdOut])
 async def list_my_households(uid: str = Depends(get_current_user)):
@@ -36,8 +49,9 @@ async def create_household(body: HouseholdCreate, uid: str = Depends(get_current
     return dict(household)
 
 # Create an invite for a household, only accessible to admins of that household
+# Create an invite for a household, only accessible to admins of that household
 @router.post("/households/{household_id}/invite", response_model=InviteOut)
-async def create_invite(household_id: str, uid: str = Depends(get_current_user)):
+async def create_invite(household_id: str, body: InviteCreate = InviteCreate(), uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn:
         member = await conn.fetchrow(
             "SELECT is_admin FROM members WHERE household_id=$1 AND firebase_uid=$2",
@@ -49,10 +63,29 @@ async def create_invite(household_id: str, uid: str = Depends(get_current_user))
         code = secrets.token_urlsafe(6)
         expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
         await conn.execute(
-            "INSERT INTO invites (code, household_id, expires_at) VALUES ($1, $2, $3)",
-            code, household_id, expires_at
+            "INSERT INTO invites (code, household_id, expires_at, invited_name) VALUES ($1, $2, $3, $4)",
+            code, household_id, expires_at, body.invited_name
         )
-    return {"code": code, "expires_at": expires_at}
+    return {"code": code, "expires_at": expires_at, "invited_name": body.invited_name}
+
+# List pending (not yet accepted, not expired) invites — any member can see who's been invited
+@router.get("/households/{household_id}/invites", response_model=list[InviteOut])
+async def list_pending_invites(household_id: str, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn:
+        requester = await conn.fetchrow(
+            "SELECT 1 FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid
+        )
+        if not requester:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this household")
+
+        rows = await conn.fetch(
+            "SELECT code, expires_at, invited_name FROM invites "
+            "WHERE household_id=$1 AND used_by IS NULL AND expires_at > now() "
+            "ORDER BY created_at DESC",
+            household_id
+        )
+    return [dict(r) for r in rows]
 
 #  Accept an invite to join a household
 @router.post("/invites/{code}/accept", response_model=MemberOut)
@@ -92,7 +125,8 @@ async def list_members(household_id: str, uid: str = Depends(get_current_user)):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this household")
         
         members = await conn.fetch(
-            "SELECT id, household_id, display_name, is_admin, joined_at, firebase_uid FROM members WHERE household_id=$1",
+            "SELECT id, household_id, display_name, is_admin, joined_at, firebase_uid, left_at FROM members "
+            "WHERE household_id=$1 ORDER BY left_at IS NOT NULL, joined_at",
             household_id
         )
     return [dict(m) for m in members]
@@ -112,7 +146,7 @@ async def transfer_admin(household_id: str, member_id: str, uid: str = Depends(g
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the current admin can transfer adminship")
 
         target = await conn.fetchrow(
-            "SELECT id FROM members WHERE id=$1 AND household_id=$2", member_id, household_id,
+            "SELECT id FROM members WHERE id=$1 AND household_id=$2 AND left_at IS NULL", member_id, household_id,
         )
         if target is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found in this household")
@@ -126,6 +160,167 @@ async def transfer_admin(household_id: str, member_id: str, uid: str = Depends(g
             "RETURNING id, household_id, display_name, is_admin, joined_at, firebase_uid",
             member_id,
         )
+    return dict(member)
+
+# What a member still owes, across unpaid bill and expense splits — used to
+# warn an admin before removing them, so the debt isn't silently hidden.
+@router.get("/households/{household_id}/members/{member_id}/outstanding-debt", response_model=OutstandingDebtOut)
+async def get_outstanding_debt(household_id: str, member_id: str, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn:
+        requester = await conn.fetchrow(
+            "SELECT 1 FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid,
+        )
+        if not requester:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not a member of this household")
+
+        bill_rows = await conn.fetch(
+            "SELECT b.name, bs.share_amount FROM bill_splits bs "
+            "JOIN bills b ON b.id = bs.bill_id "
+            "WHERE b.household_id = $1 AND bs.member_id = $2 AND bs.paid = false",
+            household_id, member_id,
+        )
+        expense_rows = await conn.fetch(
+            "SELECT e.name, es.share_amount FROM expense_splits es "
+            "JOIN expenses e ON e.id = es.expense_id "
+            "WHERE e.household_id = $1 AND es.member_id = $2 AND es.paid = false",
+            household_id, member_id,
+        )
+
+        items = (
+            [{"source": "bill", "name": r["name"], "share_amount": r["share_amount"]} for r in bill_rows]
+            + [{"source": "expense", "name": r["name"], "share_amount": r["share_amount"]} for r in expense_rows]
+        )
+        total = sum((item["share_amount"] for item in items), Decimal("0"))
+
+    return {"total": total, "items": items}
+
+
+# Remove a member who's moved out — soft-deleted (left_at set), never hard-deleted,
+# since every bill/expense/rotation/goal they were ever part of still references
+# their row. Admin only. The admin themselves must transfer adminship to someone
+# else first — this endpoint refuses to remove whoever currently holds it.
+@router.post("/households/{household_id}/members/{member_id}/remove", response_model=MemberOut)
+async def remove_member(household_id: str, member_id: str, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn, conn.transaction():
+        requester = await conn.fetchrow(
+            "SELECT is_admin FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid,
+        )
+        if requester is None:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not a member of this household")
+        if not requester["is_admin"]:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the admin can remove a member")
+
+        target = await conn.fetchrow(
+            "SELECT id, is_admin, left_at FROM members WHERE id=$1 AND household_id=$2",
+            member_id, household_id,
+        )
+        if target is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found in this household")
+        if target["left_at"] is not None:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "This member has already left")
+        if target["is_admin"]:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Transfer adminship to someone else before removing the admin",
+            )
+
+        active_count = await conn.fetchval(
+            "SELECT count(*) FROM members WHERE household_id=$1 AND left_at IS NULL",
+            household_id,
+        )
+        if active_count <= 1:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "A household needs at least one member")
+
+        member = await conn.fetchrow(
+            "UPDATE members SET left_at = now() WHERE id=$1 "
+            "RETURNING id, household_id, display_name, is_admin, joined_at, firebase_uid, left_at",
+            member_id,
+        )
+
+        # Pull them out of every rotation's live turn queue, recompacting positions.
+        # Resetting current_position to 0 is the safe simple choice — whoever's
+        # first in the new order goes next; nobody's turn is skipped or doubled.
+        rotation_rows = await conn.fetch("SELECT id FROM rotations WHERE household_id=$1", household_id)
+        for rotation in rotation_rows:
+            rotation_id = rotation["id"]
+            was_in_rotation = await conn.fetchrow(
+                "SELECT 1 FROM rotation_members WHERE rotation_id=$1 AND member_id=$2",
+                rotation_id, member_id,
+            )
+            if was_in_rotation is None:
+                continue
+
+            remaining = await conn.fetch(
+                "SELECT member_id FROM rotation_members WHERE rotation_id=$1 AND member_id != $2 ORDER BY position",
+                rotation_id, member_id,
+            )
+            await conn.execute("DELETE FROM rotation_members WHERE rotation_id=$1", rotation_id)
+            for position, row in enumerate(remaining):
+                await conn.execute(
+                    "INSERT INTO rotation_members (rotation_id, member_id, position) VALUES ($1, $2, $3)",
+                    rotation_id, row["member_id"], position,
+                )
+            await conn.execute("UPDATE rotations SET current_position = 0 WHERE id=$1", rotation_id)
+
+        # For every goal they're still a participant on and that isn't fully
+        # funded yet, drop them and redistribute the goal's target across the
+        # remaining participants — same split_amount logic update_goal uses —
+        # so the gap they leave behind doesn't just vanish onto nobody. Past
+        # contributions (goal_contributions) are untouched either way, so
+        # their prior savings still count toward the total, and a goal they
+        # already helped finish keeps their segment in the history.
+        goal_rows = await conn.fetch(
+            "SELECT g.id, g.target_amount FROM goals g "
+            "JOIN goal_participants gp ON gp.goal_id = g.id "
+            "WHERE g.household_id = $1 AND gp.member_id = $2",
+            household_id, member_id,
+        )
+        for goal in goal_rows:
+            goal_id = goal["id"]
+
+            contribution_rows = await conn.fetch(
+                "SELECT member_id, amount FROM goal_contributions WHERE goal_id = $1", goal_id
+            )
+            contributed_by_member = {}
+            for row in contribution_rows:
+                contributed_by_member[row["member_id"]] = (
+                    contributed_by_member.get(row["member_id"], Decimal("0")) + row["amount"]
+                )
+            total_contributed = sum(contributed_by_member.values(), Decimal("0"))
+
+            if goal["target_amount"] <= total_contributed:
+                continue  # already fully funded — leave their segment in the history
+
+            remaining_rows = await conn.fetch(
+                "SELECT member_id FROM goal_participants WHERE goal_id = $1 AND member_id != $2",
+                goal_id, member_id,
+            )
+            remaining_ids = [r["member_id"] for r in remaining_rows]
+
+            if not remaining_ids:
+                # They were the only participant left — nobody to hand the
+                # remaining target to. Just remove them; the goal is left
+                # with no active participants until someone joins it again.
+                await conn.execute(
+                    "DELETE FROM goal_participants WHERE goal_id = $1 AND member_id = $2",
+                    goal_id, member_id,
+                )
+                continue
+
+            shares = split_amount(goal["target_amount"], remaining_ids, contributed_by_member)
+            for remaining_member_id, share_amount in shares.items():
+                await conn.execute(
+                    "UPDATE goal_participants SET share_amount = $1 WHERE goal_id = $2 AND member_id = $3",
+                    share_amount, goal_id, remaining_member_id,
+                )
+
+            await conn.execute(
+                "DELETE FROM goal_participants WHERE goal_id = $1 AND member_id = $2",
+                goal_id, member_id,
+            )
+
     return dict(member)
 
 # Who owes whom, simplified to the fewest transactions needed to settle up.
@@ -159,4 +354,39 @@ async def get_household_balances(household_id: str, uid: str = Depends(get_curre
         for row in expense_contribution_rows:
             net[row["member_id"]] = net.get(row["member_id"], Decimal("0")) + row["amount_contributed"]
 
+        # A settlement is "they paid me back in cash" — it doesn't move money
+        # in-app, it just tells future balance math that debt is covered.
+        # Paying off a debt works exactly like contributing without a share:
+        # the payer's net goes up (less owed), the payee's net goes down
+        # (already received), same direction as expense contributions above.
+        settlement_rows = await conn.fetch(
+            "SELECT from_member_id, to_member_id, amount FROM settlements WHERE household_id = $1",
+            household_id,
+        )
+        for row in settlement_rows:
+            net[row["from_member_id"]] = net.get(row["from_member_id"], Decimal("0")) + row["amount"]
+            net[row["to_member_id"]] = net.get(row["to_member_id"], Decimal("0")) - row["amount"]
+
         return simplify_debts(net)
+
+# Record that a balance was settled outside the app (cash, bank transfer,
+# whatever) — folds into future /balances calculations so it doesn't keep
+# showing as owed. Doesn't move any money itself.
+@router.post("/households/{household_id}/settlements", response_model=BalanceOut, status_code=status.HTTP_201_CREATED)
+async def record_settlement(household_id: str, body: SettlementCreate, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn, conn.transaction():
+        requester = await conn.fetchrow(
+            "SELECT 1 FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid
+        )
+        if not requester:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this household")
+
+        await _assert_household_members(conn, household_id, {body.from_member_id, body.to_member_id})
+
+        await conn.execute(
+            "INSERT INTO settlements (household_id, from_member_id, to_member_id, amount) VALUES ($1, $2, $3, $4)",
+            household_id, body.from_member_id, body.to_member_id, body.amount,
+        )
+
+    return {"from_member_id": body.from_member_id, "to_member_id": body.to_member_id, "amount": body.amount}

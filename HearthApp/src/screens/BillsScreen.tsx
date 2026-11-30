@@ -7,9 +7,11 @@ import { Feather } from '@expo/vector-icons';
 import Card from '../components/Card';
 import IconBadge from '../components/IconBadge';
 import StatusChip from '../components/StatusChip';
+import AvatarStack from '../components/AvatarStack';
 import { colors, fontFamily, spacing } from '../theme';
 import { useAuth } from '../lib/AuthContext';
 import { api } from '../lib/apiClient';
+import { daysUntil, dueLabel, isDueSoon } from '../lib/dueDate';
 
 type BillSplit = { member_id: string; share_amount: number; paid: boolean };
 type Bill = {
@@ -108,7 +110,6 @@ export default function BillsScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.title}>Bills</Text>
-        <Text style={styles.subtitle}>Recurring costs, split three ways</Text>
 
         {loading && <ActivityIndicator color={colors.primary} style={{ marginVertical: spacing.lg }} />}
 
@@ -120,59 +121,83 @@ export default function BillsScreen() {
 
         {!loading &&
           !error &&
-          bills.map((bill, index) => (
-            <Card key={bill.id} style={styles.billCard}>
-              <View style={styles.billHeader}>
-                <IconBadge tone={index % 2 === 0 ? 'primary' : 'secondary'}>
-                  <Feather
-                    name="credit-card"
-                    size={18}
-                    color={index % 2 === 0 ? colors.primary : colors.secondary}
-                  />
-                </IconBadge>
-                <View style={styles.billBody}>
-                  <Text style={styles.billTitle}>{bill.name}</Text>
-                  <Text style={styles.billSubtitle}>
-                    every {bill.num_days} days{bill.is_due ? ' · due now' : ''}
-                  </Text>
-                </View>
-                <View style={styles.billAmountWrap}>
-                  <Text style={styles.billAmount}>{formatNaira(bill.total_amount)}</Text>
-                  <Text style={styles.billEach}>total</Text>
-                </View>
-                <Pressable
-                  onPress={() => (navigation as any).navigate('EditBill', { bill })}
-                  hitSlop={8}
-                  style={styles.iconSpacing}
-                >
-                  <Feather name="edit-2" size={18} color={colors.textSecondary} />
-                </Pressable>
-                <Pressable onPress={() => handleDeleteBill(bill.id, bill.name)} hitSlop={8}>
-                  <Feather name="trash-2" size={18} color={colors.textSecondary} />
-                </Pressable>
-              </View>
-              <View style={styles.chipRow}>
-                {bill.splits.map((split) =>
-                  split.paid ? (
-                    <StatusChip
-                      key={split.member_id}
-                      label={`${displayNameFor(split.member_id)} · paid`}
-                      tone="success"
+          bills.map((bill, index) => {
+            const daysAway = daysUntil(bill.next_due_date);
+            const urgent = isDueSoon(bill.is_due, daysAway);
+            const countdownText = bill.next_due_date ? dueLabel(bill.is_due, daysAway) : null;
+
+            return (
+              <Card key={bill.id} style={styles.billCard}>
+                <View style={styles.billHeader}>
+                  <IconBadge tone={index % 2 === 0 ? 'primary' : 'secondary'}>
+                    <Feather
+                      name="credit-card"
+                      size={18}
+                      color={index % 2 === 0 ? colors.primary : colors.secondary}
                     />
-                  ) : (
-                    <Pressable key={split.member_id} onPress={() => handleSettleSplit(bill.id, split.member_id)}>
-                      <StatusChip label={`${displayNameFor(split.member_id)} · pending`} tone="error" />
-                    </Pressable>
-                  )
+                  </IconBadge>
+                  <View style={styles.billBody}>
+                    <Text style={styles.billTitle}>{bill.name}</Text>
+                    <Text style={styles.billSubtitle}>
+                      every {bill.num_days} days
+                      {countdownText ? (
+                        <>
+                          {' · '}
+                          <Text style={urgent ? styles.dueTextUrgent : styles.dueTextNormal}>{countdownText}</Text>
+                        </>
+                      ) : null}
+                    </Text>
+                  </View>
+                  <View style={styles.billAmountWrap}>
+                    <Text style={styles.billAmount}>{formatNaira(bill.total_amount)}</Text>
+                    <Text style={styles.billEach}>total</Text>
+                  </View>
+                  <Pressable
+                    onPress={() => (navigation as any).navigate('EditBill', { bill })}
+                    hitSlop={8}
+                    style={styles.iconSpacing}
+                  >
+                    <Feather name="edit-2" size={18} color={colors.textSecondary} />
+                  </Pressable>
+                  <Pressable onPress={() => handleDeleteBill(bill.id, bill.name)} hitSlop={8}>
+                    <Feather name="trash-2" size={18} color={colors.textSecondary} />
+                  </Pressable>
+                </View>
+
+                <View style={styles.sharingRow}>
+                  <Text style={styles.sharingText}>{bill.splits.length} people</Text>
+                  <AvatarStack
+                    people={bill.splits.map((s) => ({
+                      id: s.member_id,
+                      initial: displayNameFor(s.member_id).charAt(0).toUpperCase(),
+                    }))}
+                    size={28}
+                  />
+                </View>
+
+                <View style={styles.chipRow}>
+                  {bill.splits.map((split) =>
+                    split.paid ? (
+                      <StatusChip
+                        key={split.member_id}
+                        label={`${displayNameFor(split.member_id)} · paid`}
+                        tone="success"
+                      />
+                    ) : (
+                      <Pressable key={split.member_id} onPress={() => handleSettleSplit(bill.id, split.member_id)}>
+                        <StatusChip label={`${displayNameFor(split.member_id)} · pending`} tone="error" />
+                      </Pressable>
+                    )
+                  )}
+                </View>
+                {bill.is_due && (
+                  <Pressable onPress={() => handleSettleCycle(bill.id)}>
+                    <Text style={styles.logLink}>Mark cycle settled</Text>
+                  </Pressable>
                 )}
-              </View>
-              {bill.is_due && (
-                <Pressable onPress={() => handleSettleCycle(bill.id)}>
-                  <Text style={styles.logLink}>Mark cycle settled</Text>
-                </Pressable>
-              )}
-            </Card>
-          ))}
+              </Card>
+            );
+          })}
 
         <Card style={styles.billCard}>
           <View style={styles.billHeader}>
@@ -189,20 +214,6 @@ export default function BillsScreen() {
           </Pressable>
         </Card>
 
-        <Card style={styles.billCard}>
-          <View style={styles.billHeader}>
-            <IconBadge tone="secondary">
-              <Feather name="refresh-cw" size={18} color={colors.secondary} />
-            </IconBadge>
-            <View style={styles.billBody}>
-              <Text style={styles.billTitle}>Water, bins and other rotating duties</Text>
-              <Text style={styles.billSubtitle}>no fixed cost · handled in Rotations</Text>
-            </View>
-          </View>
-          <Pressable onPress={() => navigation.navigate('Rotations' as never)}>
-            <Text style={styles.logLink}>Open Rotations</Text>
-          </Pressable>
-        </Card>
         <PrimaryButton label="Add a bill" onPress={() => navigation.navigate('CreateBill' as never)} />
       </ScrollView>
     </SafeAreaView>
@@ -223,13 +234,6 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.extrabold,
     fontSize: 22,
     color: colors.textPrimary,
-  },
-  subtitle: {
-    fontFamily: fontFamily.regular,
-    fontSize: 12.5,
-    color: colors.textSecondary,
-    marginTop: 2,
-    marginBottom: spacing.sm,
   },
   errorText: {
     fontFamily: fontFamily.regular,
@@ -260,7 +264,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   billTitle: {
-    fontFamily: fontFamily.semibold,
+    fontFamily: fontFamily.bold,
     fontSize: 15,
     color: colors.textPrimary,
   },
@@ -269,6 +273,16 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     marginTop: 2,
+  },
+  dueTextNormal: {
+    fontFamily: fontFamily.regular,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  dueTextUrgent: {
+    fontFamily: fontFamily.bold,
+    fontSize: 12,
+    color: colors.error,
   },
   billAmountWrap: {
     alignItems: 'flex-end',
@@ -281,6 +295,19 @@ const styles = StyleSheet.create({
   billEach: {
     fontFamily: fontFamily.regular,
     fontSize: 11,
+    color: colors.textSecondary,
+  },
+  sharingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    paddingTop: spacing.sm,
+  },
+  sharingText: {
+    fontFamily: fontFamily.regular,
+    fontSize: 12.5,
     color: colors.textSecondary,
   },
   chipRow: {

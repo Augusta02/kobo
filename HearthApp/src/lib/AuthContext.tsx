@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut as firebaseSignOut, User } from 'firebase/auth';
 import { auth } from './firebase';
 import { api } from './apiClient';
@@ -11,6 +11,7 @@ type Member = {
   is_admin: boolean;
   joined_at: string;
   firebase_uid: string;
+  left_at: string | null;
 };
 
 type AuthContextValue = {
@@ -18,9 +19,11 @@ type AuthContextValue = {
   household: Household | null;
   member: Member | null;
   members: Member[];
+  allMembers: Member[];
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
+  refreshHousehold: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -29,45 +32,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [household, setHousehold] = useState<Household | null>(null);
   const [member, setMember] = useState<Member | null>(null);
-  const [members, setMembers] = useState<Member[]>([]);
+  const [allMembers, setAllMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const members = allMembers.filter((m) => !m.left_at);
+
+  const loadHouseholdData = useCallback(async (firebaseUser: User) => {
+    try {
+      const households = await api.get<Household[]>('/households/me');
+      const currentHousehold = households[0] ?? null;
+      setHousehold(currentHousehold);
+
+      if (currentHousehold) {
+        const householdMembers = await api.get<Member[]>(`/households/${currentHousehold.id}/members`);
+        setAllMembers(householdMembers);
+        const currentMember = householdMembers.find((m) => m.firebase_uid === firebaseUser.uid) ?? null;
+        setMember(currentMember);
+      } else {
+        setAllMembers([]);
+        setMember(null);
+      }
+    } catch (error) {
+      console.error('Failed to load household', error);
+      setHousehold(null);
+      setMember(null);
+      setAllMembers([]);
+    }
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
 
       if (firebaseUser) {
-        try {
-          const households = await api.get<Household[]>('/households/me');
-          const currentHousehold = households[0] ?? null;
-          setHousehold(currentHousehold);
-
-          if (currentHousehold) {
-            const householdMembers = await api.get<Member[]>(`/households/${currentHousehold.id}/members`);
-            setMembers(householdMembers);
-            const currentMember = householdMembers.find((m) => m.firebase_uid === firebaseUser.uid) ?? null;
-            setMember(currentMember);
-          } else {
-            setMembers([]);
-            setMember(null);
-          }
-        } catch (error) {
-          console.error('Failed to load household', error);
-          setHousehold(null);
-          setMember(null);
-          setMembers([]);
-        }
+        await loadHouseholdData(firebaseUser);
       } else {
         setHousehold(null);
         setMember(null);
-        setMembers([]);
+        setAllMembers([]);
       }
 
       setLoading(false);
     });
 
     return unsubscribe;
-  }, []);
+  }, [loadHouseholdData]);
 
   async function signIn(email: string, password: string) {
     await signInWithEmailAndPassword(auth, email, password);
@@ -77,8 +86,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await firebaseSignOut(auth);
   }
 
+  async function refreshHousehold() {
+    if (auth.currentUser) {
+      await loadHouseholdData(auth.currentUser);
+    }
+  }
+
   return (
-    <AuthContext.Provider value={{ user, household, member, members, loading, signIn, signOut }}>
+    <AuthContext.Provider
+      value={{ user, household, member, members, allMembers, loading, signIn, signOut, refreshHousehold }}
+    >
       {children}
     </AuthContext.Provider>
   );
