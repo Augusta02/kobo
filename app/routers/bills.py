@@ -8,6 +8,7 @@ from app.services.splitting import split_amount
 from datetime import date
 from app.services import rotation_engine
 from decimal import Decimal
+from app.services import push
 
 router = APIRouter(tags=["bills"])
 
@@ -31,6 +32,14 @@ async def _assert_household_members(conn, household_id, member_ids) -> None:
     missing = set(member_ids) - found_ids
     if missing:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "All participants must be members of this household")
+
+async def _tokens_for_members(conn, member_ids):
+    if not member_ids:
+        return []
+    rows = await conn.fetch(
+        "SELECT token FROM device_tokens WHERE member_id = ANY($1::uuid[])", list(member_ids)
+    )
+    return [r["token"] for r in rows]
 
 
 async def _write_splits(conn, bill_id, total_amount, participant_ids, contributions):
@@ -99,6 +108,7 @@ async def _fetch_bill_out(conn, bill_id) -> dict:
     }
 
 
+
 @router.post("/households/{household_id}/bills", response_model=BillOut, status_code=status.HTTP_201_CREATED)
 async def create_bill(household_id: str, body: BillCreate, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn, conn.transaction():
@@ -106,13 +116,31 @@ async def create_bill(household_id: str, body: BillCreate, uid: str = Depends(ge
         member_ids = set(body.participant_ids) | {c.member_id for c in body.contributions}
         await _assert_household_members(conn, household_id, member_ids)
 
+        requester = await conn.fetchrow(
+            "SELECT id FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid,
+        )
+
         bill = await conn.fetchrow(
-            "INSERT INTO bills (household_id, name, total_amount, num_days, remind_days) "
-            "VALUES ($1, $2, $3, $4, $5) RETURNING id",
-            household_id, body.name, body.total_amount, body.num_days, body.remind_days,
+            "INSERT INTO bills (household_id, name, total_amount, num_days, remind_days, last_settled_at) "
+            "VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+            household_id, body.name, body.total_amount, body.num_days, body.remind_days, date.today(),
         )
         await _write_splits(conn, bill["id"], body.total_amount, body.participant_ids, body.contributions)
-        return await _fetch_bill_out(conn, bill["id"])
+        bill_out = await _fetch_bill_out(conn, bill["id"])
+
+        # Don't ping whoever just added it — only the other people it's split with.
+        notify_ids = [pid for pid in body.participant_ids if str(pid) != str(requester["id"])]
+        tokens = await _tokens_for_members(conn, notify_ids)
+
+    if tokens:
+        await push.send_push_notification(
+            tokens,
+            "New bill",
+            f"{body.name} was added — ₦{body.total_amount:,.0f} split among the household.",
+        )
+
+    return bill_out
 
 
 @router.get("/households/{household_id}/bills", response_model=list[BillOut])

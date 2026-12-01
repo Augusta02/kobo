@@ -33,3 +33,10 @@ class ExpenseOut(BaseModel):
     contributions: list[ContributionOut]
     splits: list[ExpenseSplitOut]
     s3_key: str | None = None  # Optional S3 key for the receipt image
+
+class ExpenseBalanceOut(BaseModel):
+    expense_id: UUID
+    expense_name: str
+    from_member_id: UUID
+    to_member_id: UUID
+    amount: Decimal

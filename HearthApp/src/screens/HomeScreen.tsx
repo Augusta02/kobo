@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
@@ -12,6 +12,7 @@ import MoneyText from '../components/MoneyText';
 import BalancePill from '../components/BalancePill';
 import { colors, fontFamily, spacing, radius } from '../theme';
 import { api } from '../lib/apiClient';
+import { subscribeToDataChanged } from '../lib/events';
 
 type BillSplit = { member_id: string; share_amount: number; paid: boolean };
 type Bill = {
@@ -27,6 +28,14 @@ type Bill = {
 type BillBalance = {
   bill_id: string;
   bill_name: string;
+  from_member_id: string;
+  to_member_id: string;
+  amount: number;
+};
+
+type ExpenseBalance = {
+  expense_id: string;
+  expense_name: string;
   from_member_id: string;
   to_member_id: string;
   amount: number;
@@ -76,6 +85,7 @@ export default function HomeScreen() {
   const { household, member, members, allMembers, signOut } = useAuth();
   const [bills, setBills] = useState<Bill[]>([]);
   const [billBalances, setBillBalances] = useState<BillBalance[]>([]);
+  const [expenseBalances, setExpenseBalances] = useState<ExpenseBalance[]>([]);
   const [rotations, setRotations] = useState<Rotation[]>([]);
   const [balances, setBalances] = useState<Balance[]>([]);
   const [loading, setLoading] = useState(true);
@@ -84,16 +94,18 @@ export default function HomeScreen() {
     if (!household) return;
     setLoading(true);
     try {
-      const [billsData, rotationsData, balancesData, billBalancesData] = await Promise.all([
+      const [billsData, rotationsData, balancesData, billBalancesData, expenseBalancesData] = await Promise.all([
         api.get<Bill[]>(`/households/${household.id}/bills`),
         api.get<Rotation[]>(`/households/${household.id}/rotations`),
         api.get<Balance[]>(`/households/${household.id}/balances`),
         api.get<BillBalance[]>(`/households/${household.id}/bill-balances`),
+        api.get<ExpenseBalance[]>(`/households/${household.id}/expense-balances`),
       ]);
       setBills(billsData);
       setRotations(rotationsData);
       setBalances(balancesData);
       setBillBalances(billBalancesData);
+      setExpenseBalances(expenseBalancesData);
     } catch (err) {
       console.error('Failed to load home data', err);
     } finally {
@@ -106,6 +118,11 @@ export default function HomeScreen() {
       loadData();
     }, [loadData])
   );
+
+  useEffect(() => {
+    const unsubscribe = subscribeToDataChanged(loadData);
+    return unsubscribe;
+  }, [loadData]);
 
   function displayNameFor(memberId: string | null) {
     const found = allMembers.find((m) => m.id === memberId);
@@ -130,6 +147,16 @@ export default function HomeScreen() {
       loadData();
     } catch (err) {
       console.error('Failed to settle bill split', err);
+    }
+  }
+
+  async function handleSettleExpenseSplit(expenseId: string, debtorMemberId: string) {
+    if (!household) return;
+    try {
+      await api.patch(`/households/${household.id}/expenses/${expenseId}/splits/${debtorMemberId}/settle`);
+      loadData();
+    } catch (err) {
+      console.error('Failed to settle expense split', err);
     }
   }
 
@@ -167,6 +194,10 @@ export default function HomeScreen() {
   }
 
   const myBillBalances = billBalances.filter(
+    (b) => b.from_member_id === member?.id || b.to_member_id === member?.id
+  );
+
+  const myExpenseBalances = expenseBalances.filter(
     (b) => b.from_member_id === member?.id || b.to_member_id === member?.id
   );
 
@@ -300,6 +331,7 @@ export default function HomeScreen() {
                 })}
               </Card>
             )}
+
 
             {upcomingRotation && (
               <>

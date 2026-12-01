@@ -62,14 +62,14 @@ Application code
 - Same error on GET /households/{id}/members, for two reasons at once: the SQL's SELECT was missing the `id` column entirely even though the response schema required it, and the list of rows wasn't converted to dicts the way the single-row endpoints were. Fixed by adding `id` to the SELECT and returning `[dict(m) for m in members]`.
 - Same error again on a second pass over that same endpoint, after household_id was added to the MemberOut schema without updating the query to select it, and because MemberOut's `id` field was typed as plain `str` while asyncpg returns a real `UUID` object for a uuid column. Fixed by changing the schema's `id` field to type `UUID` and adding `household_id` back into the SELECT.
 - `UniqueViolationError` on `members_firebase_uid_key` when re-testing create_household with a token that had already been used once. Not a bug, the constraint was doing exactly what it should, one Firebase account can only ever belong to one household. The earlier "successful" attempt had actually already inserted the row, the error at the time came from response serialization after the transaction had committed, not from the insert itself.
-## Phase 2 — Bills, completed
+## Phase 2 ï¿½ Bills, completed
 - bills and bill_splits tables, later reworked from a single payer_id to a contributions model: anyone can have already put money toward a bill, split still happens equally across every participant
 - create, list, patch, delete, all tested with three real members
 - a partial unique index enforces exactly one admin per household at the database level, plus a transfer-admin route for handing it to someone else
 - decided against a member cap, a household can hold as many people as it needs
 
 
-## Phase 3 — Expenses and receipts, completed
+## Phase 3 ï¿½ Expenses and receipts, completed
 - AWS S3 for storing receipt photos, AWS Textract's AnalyzeExpense for reading totals off them, chosen over a per-call vision LLM for cost
 - app/services/receipts.py, uploads a photo and returns its parsed total, tested standalone against a real receipt before any route touched it
 - expenses, expense_contributions, expense_splits, same shape as bills
@@ -118,3 +118,12 @@ Application code
 - Fixed several bugs during testing: missing date import, a memer_ids typo, check_rotations missing its conn parameter, notifiication/Notificiation typos in the FCM message construction
 - Tested end-to-end: forced a bill to be due today via direct SQL, triggered the job manually, confirmed the terminal printed the correct notification text with an empty token list (no real device registered yet)
 - Real push delivery to a phone remains untested until Phase 7 provides an actual mobile client to generate a device token
+
+
+## Phase 6 â€” Notifications, addendum: Expo push tokens vs raw FCM
+- Decided to register Expo push tokens (expo-notifications' getExpoPushTokenAsync) instead of raw FCM device tokens
+- Reason: raw FCM tokens need native Firebase Cloud Messaging wired into the client (google-services.json, a native module) - nothing like that exists in HearthApp, only the Firebase JS SDK for auth
+- push.py reworked to POST to Expo's push relay (https://exp.host/--/api/v2/push/send) instead of calling firebase_admin.messaging directly - device_tokens table and the registration/unregistration routes are unchanged, they don't care what shape the token string is
+- At real scale (millions of users) FCM/APNs sit underneath Expo's relay either way - direct integration is the common choice once a team can afford the engineering time, for control and to drop the third-party dependency, but not worth it at this stage
+- Frontend still needs expo-notifications, expo-device, expo-constants installed, and `eas init` for a projectId
+- Expo Go can no longer receive remote push on this Expo SDK version - a dev build is needed to test push for real on a phone - not yet decided whether to set that up now or later

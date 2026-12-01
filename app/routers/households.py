@@ -7,6 +7,7 @@ from app.db.pool import get_pool
 from app.schemas.household import HouseholdCreate, HouseholdOut, InviteAccept, InviteCreate, InviteOut, MemberOut, BalanceOut, OutstandingDebtOut, SettlementCreate
 from app.services.balances import simplify_debts
 from app.services.splitting import split_amount
+from app.services import push
 
 
 router = APIRouter(tags=['households'])
@@ -22,6 +23,14 @@ async def _assert_household_members(conn, household_id, member_ids) -> None:
     missing = set(member_ids) - found_ids
     if missing:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Both people must be members of this household")
+
+async def _tokens_for_members(conn, member_ids):
+    if not member_ids:
+        return []
+    rows = await conn.fetch(
+        "SELECT token FROM device_tokens WHERE member_id = ANY($1::uuid[])", list(member_ids)
+    )
+    return [r["token"] for r in rows]
 
 @router.get("/households/me", response_model=list[HouseholdOut])
 async def list_my_households(uid: str = Depends(get_current_user)):
@@ -111,6 +120,22 @@ async def accept_invite(code: str, body: InviteAccept, uid: str = Depends(get_cu
         await conn.execute(
             "update invites set used_by = $1 where code = $2", member['id'], code
         )
+
+        # Everyone already in the household, so they know who just moved in —
+        # sent after the transaction closes, since it's a network call.
+        other_member_rows = await conn.fetch(
+            "SELECT id FROM members WHERE household_id=$1 AND left_at IS NULL AND id != $2",
+            invite["household_id"], member["id"],
+        )
+        tokens = await _tokens_for_members(conn, [r["id"] for r in other_member_rows])
+
+    if tokens:
+        await push.send_push_notification(
+            tokens,
+            "New housemate",
+            f"{member['display_name']} just joined the household.",
+        )
+
     return dict(member)
 
 # List all members of a household, only accessible to members of that household
@@ -239,6 +264,36 @@ async def remove_member(household_id: str, member_id: str, uid: str = Depends(ge
             member_id,
         )
 
+        # What they still owe, so the rest of the household can be notified
+        # once they're actually removed (the push send itself happens outside
+        # this transaction, since it's a network call, not a database write).
+        bill_rows = await conn.fetch(
+            "SELECT bs.share_amount FROM bill_splits bs "
+            "JOIN bills b ON b.id = bs.bill_id "
+            "WHERE b.household_id = $1 AND bs.member_id = $2 AND bs.paid = false",
+            household_id, member_id,
+        )
+        expense_rows = await conn.fetch(
+            "SELECT es.share_amount FROM expense_splits es "
+            "JOIN expenses e ON e.id = es.expense_id "
+            "WHERE e.household_id = $1 AND es.member_id = $2 AND es.paid = false",
+            household_id, member_id,
+        )
+        debt_items = list(bill_rows) + list(expense_rows)
+        debt_total = sum((row["share_amount"] for row in debt_items), Decimal("0"))
+
+        remaining_rows = await conn.fetch(
+            "SELECT id FROM members WHERE household_id=$1 AND left_at IS NULL AND id != $2",
+            household_id, member_id,
+        )
+        tokens = []
+        if remaining_rows:
+            token_rows = await conn.fetch(
+                "SELECT token FROM device_tokens WHERE member_id = ANY($1::uuid[])",
+                [r["id"] for r in remaining_rows],
+            )
+            tokens = [r["token"] for r in token_rows]
+
         # Pull them out of every rotation's live turn queue, recompacting positions.
         # Resetting current_position to 0 is the safe simple choice — whoever's
         # first in the new order goes next; nobody's turn is skipped or doubled.
@@ -293,16 +348,13 @@ async def remove_member(household_id: str, member_id: str, uid: str = Depends(ge
             if goal["target_amount"] <= total_contributed:
                 continue  # already fully funded — leave their segment in the history
 
-            remaining_rows = await conn.fetch(
+            remaining_ids_rows = await conn.fetch(
                 "SELECT member_id FROM goal_participants WHERE goal_id = $1 AND member_id != $2",
                 goal_id, member_id,
             )
-            remaining_ids = [r["member_id"] for r in remaining_rows]
+            remaining_ids = [r["member_id"] for r in remaining_ids_rows]
 
             if not remaining_ids:
-                # They were the only participant left — nobody to hand the
-                # remaining target to. Just remove them; the goal is left
-                # with no active participants until someone joins it again.
                 await conn.execute(
                     "DELETE FROM goal_participants WHERE goal_id = $1 AND member_id = $2",
                     goal_id, member_id,
@@ -321,6 +373,15 @@ async def remove_member(household_id: str, member_id: str, uid: str = Depends(ge
                 goal_id, member_id,
             )
 
+    if debt_total > 0 and tokens:
+        item_count = len(debt_items)
+        plural = "item" if item_count == 1 else "items"
+        await push.send_push_notification(
+            tokens,
+            f"{member['display_name']} moved out",
+            f"They still owe ₦{debt_total:,.0f} across {item_count} {plural} — settle up outside the app.",
+        )
+
     return dict(member)
 
 # Who owes whom, simplified to the fewest transactions needed to settle up.
@@ -338,27 +399,28 @@ async def get_household_balances(household_id: str, uid: str = Depends(get_curre
 
         net: dict = {}
 
-        expense_split_rows = await conn.fetch(
-            "SELECT es.member_id, es.share_amount FROM expense_splits es "
-            "JOIN expenses e ON e.id = es.expense_id WHERE e.household_id = $1",
-            household_id,
-        )
-        for row in expense_split_rows:
-            net[row["member_id"]] = net.get(row["member_id"], Decimal("0")) - row["share_amount"]
+        expense_rows = await conn.fetch("SELECT id FROM expenses WHERE household_id=$1", household_id)
+        for expense in expense_rows:
+            splits = await conn.fetch(
+                "SELECT member_id, share_amount, paid FROM expense_splits WHERE expense_id=$1", expense["id"]
+            )
+            contributions = await conn.fetch(
+                "SELECT member_id, amount_contributed FROM expense_contributions WHERE expense_id=$1", expense["id"]
+            )
+            contributed_by: dict = {}
+            for c in contributions:
+                contributed_by[c["member_id"]] = (
+                    contributed_by.get(c["member_id"], Decimal("0")) + c["amount_contributed"]
+                )
 
-        expense_contribution_rows = await conn.fetch(
-            "SELECT ec.member_id, ec.amount_contributed FROM expense_contributions ec "
-            "JOIN expenses e ON e.id = ec.expense_id WHERE e.household_id = $1",
-            household_id,
-        )
-        for row in expense_contribution_rows:
-            net[row["member_id"]] = net.get(row["member_id"], Decimal("0")) + row["amount_contributed"]
+            for s in splits:
+                contributed = contributed_by.get(s["member_id"], Decimal("0"))
+                debt_remaining = Decimal("0") if s["paid"] else max(s["share_amount"] - contributed, Decimal("0"))
+                surplus = max(contributed - s["share_amount"], Decimal("0"))
+                net[s["member_id"]] = net.get(s["member_id"], Decimal("0")) + surplus - debt_remaining
 
         # A settlement is "they paid me back in cash" — it doesn't move money
         # in-app, it just tells future balance math that debt is covered.
-        # Paying off a debt works exactly like contributing without a share:
-        # the payer's net goes up (less owed), the payee's net goes down
-        # (already received), same direction as expense contributions above.
         settlement_rows = await conn.fetch(
             "SELECT from_member_id, to_member_id, amount FROM settlements WHERE household_id = $1",
             household_id,

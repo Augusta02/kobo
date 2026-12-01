@@ -8,6 +8,8 @@ from app.db.pool import get_pool
 from app.schemas.rotation import RotationCreate, RotationUpdate, RotationComplete, RotationOut
 from app.services import rotation_engine
 from app.services.splitting import split_amount
+from app.services import push 
+
 
 router = APIRouter(tags=["rotations"])
 
@@ -171,9 +173,6 @@ async def complete_rotation(rotation_id: UUID, payload: RotationComplete, uid: s
         participant_ids = [r["member_id"] for r in member_rows]
         current_member_id = rotation_engine.current_member(participant_ids, rotation["current_position"])
 
-        # Whoever actually did it — defaults to whoever's turn it was. If
-        # someone else fronted for them, the turn-holder's position doesn't
-        # advance, so it's still their turn again next cycle.
         completed_by = payload.completed_by_member_id or current_member_id
 
         if completed_by not in participant_ids:
@@ -193,10 +192,6 @@ async def complete_rotation(rotation_id: UUID, payload: RotationComplete, uid: s
                     history["id"], member_id, share_amount, member_id == str(completed_by),
                 )
 
-        # Rebuild the turn order as a queue: whoever just did a turn — whether
-        # it was really theirs or they were covering for someone — goes to
-        # the back. Whoever's turn was covered for (if different) stays at
-        # the front, since they still owe a turn.
         start = rotation["current_position"] % len(participant_ids) if participant_ids else 0
         queue = participant_ids[start:] + participant_ids[:start]
         new_order = [m for m in queue if m != completed_by] + [completed_by]
@@ -213,7 +208,24 @@ async def complete_rotation(rotation_id: UUID, payload: RotationComplete, uid: s
             date.today(), rotation_id,
         )
 
-        return await _fetch_rotation_out(conn, rotation_id)
+        # Whoever is now at the front of the queue is up next — tell them
+        # immediately, rather than waiting for the scheduled due-date reminder.
+        next_member_id = new_order[0] if new_order else None
+        tokens = []
+        if next_member_id and next_member_id != completed_by:
+            token_rows = await conn.fetch(
+                "select token from device_tokens where member_id = $1", next_member_id
+            )
+            tokens = [r["token"] for r in token_rows]
+
+        result = await _fetch_rotation_out(conn, rotation_id)
+
+    if tokens:
+        await push.send_push_notification(
+            tokens, rotation["name"], f"It's your turn for {rotation['name']}."
+        )
+
+    return result
 
 
 @router.patch("/rotations/history/{history_id}/splits/{member_id}/settle", response_model=RotationOut)

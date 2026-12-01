@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { onAuthStateChanged, signInWithEmailAndPassword, signOut as firebaseSignOut, User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithEmailAndPassword,createUserWithEmailAndPassword, sendPasswordResetEmail,  signOut as firebaseSignOut, User } from 'firebase/auth';
 import { auth } from './firebase';
 import { api } from './apiClient';
+import { registerForPushNotifications } from './push';
+import { setupPushListeners } from './push';
 
 type Household = { id: string; name: string; created_at: string };
 type Member = {
@@ -22,6 +24,8 @@ type AuthContextValue = {
   allMembers: Member[];
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, password: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshHousehold: () => Promise<void>;
 };
@@ -48,6 +52,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAllMembers(householdMembers);
         const currentMember = householdMembers.find((m) => m.firebase_uid === firebaseUser.uid) ?? null;
         setMember(currentMember);
+        if (currentMember) {
+          registerForPushNotifications(currentMember.id);
+        }
       } else {
         setAllMembers([]);
         setMember(null);
@@ -78,10 +85,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return unsubscribe;
   }, [loadHouseholdData]);
 
+  useEffect(() => {
+    const cleanup = setupPushListeners();
+    return cleanup;
+  }, []);
+
   async function signIn(email: string, password: string) {
     await signInWithEmailAndPassword(auth, email, password);
   }
 
+  async function signUp(email: string, password: string) {
+    await createUserWithEmailAndPassword(auth, email, password);
+  }
+
+  async function resetPassword(email: string) {
+    await sendPasswordResetEmail(auth, email);
+  }
   async function signOut() {
     await firebaseSignOut(auth);
   }
@@ -94,7 +113,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, household, member, members, allMembers, loading, signIn, signOut, refreshHousehold }}
+      value={{ user, household, member, members, allMembers, loading, signIn, signUp, resetPassword, signOut, refreshHousehold }}
     >
       {children}
     </AuthContext.Provider>

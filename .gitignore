@@ -5,4 +5,4 @@ __pycache__/
 .env
 "@ | Out-File -Encoding utf8 .gitignore
 firebase-credentials.json
-
+kobo-1ea3a-firebase-adminsdk-fbsvc-*.json

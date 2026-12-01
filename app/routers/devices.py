@@ -20,7 +20,7 @@ async def register_device(payload: DeviceTokenCreate, uid: str = Depends(get_cur
         row = await conn.fetchrow(
             "INSERT INTO device_tokens (member_id, token) VALUES ($1, $2) "
             "ON CONFLICT (token) DO UPDATE SET member_id = EXCLUDED.member_id "
-            "RETURNING id, member_id, token",
+            "RETURNING id, member_id, token, created_at",
             payload.member_id, payload.token,
         )
         return dict(row)

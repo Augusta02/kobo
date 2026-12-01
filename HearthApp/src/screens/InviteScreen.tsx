@@ -178,7 +178,6 @@ export default function InviteScreen() {
         <BackButton onPress={() => navigation.goBack()} />
         <Text style={styles.headerTitle}>Add your housemates</Text>
       </View>
-      <Text style={styles.headerSubtitle}>Hearth works best with everyone in</Text>
 
       <ScrollView contentContainerStyle={styles.content}>
         <View>

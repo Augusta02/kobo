@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "821235699413",
+    "project_id": "kobo-1ea3a",
+    "storage_bucket": "kobo-1ea3a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:821235699413:android:c43debfa1248537d169c5c",
+        "android_client_info": {
+          "package_name": "com.augustanenye.HearthApp"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "821235699413-gtmrnhhd8edqhodgqo8rff52egjbp1lf.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDMPQWX_fX6KE4-SHyp7FV9RbLR_0IUN78"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "821235699413-gtmrnhhd8edqhodgqo8rff52egjbp1lf.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
