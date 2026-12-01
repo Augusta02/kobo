@@ -1,6 +1,6 @@
-# Kobo
+# Hearth
 
-Kobo is a household finance app for sharing bills, expenses, savings goals, and recurring payment rotations. The repository contains a FastAPI backend and an Expo/React Native mobile client.
+Hearth is a household finance app for sharing bills, expenses, savings goals, and recurring payment rotations. The repository contains a FastAPI backend and an Expo/React Native mobile client.
 
 ## Project structure
 
