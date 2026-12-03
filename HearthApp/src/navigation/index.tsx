@@ -20,6 +20,9 @@ import EditRotationScreen from '../screens/EditRotationScreen';
 import EditGoalScreen from '../screens/EditGoalScreen';
 import JoinHouseholdScreen from '../screens/JoinHouseholdScreen';
 import SignUpScreen from '../screens/SignUpScreen';
+import ExpenseHistoryScreen from '../screens/ExpenseHistoryScreen';
+import GoalContributionsScreen from '../screens/GoalContributionsScreen';
+import EditContributionScreen from '../screens/EditContributionScreen';
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
@@ -83,6 +86,9 @@ export default function RootNavigator() {
             <Stack.Screen name="EditRotation" component={EditRotationScreen} options={{ presentation: 'modal' }} />
             <Stack.Screen name="CreateGoal" component={CreateGoalScreen} options={{ presentation: 'modal' }} />
             <Stack.Screen name="EditGoal" component={EditGoalScreen} options={{ presentation: 'modal' }} />
+            <Stack.Screen name="ExpenseHistory" component={ExpenseHistoryScreen} />
+            <Stack.Screen name="GoalContributions" component={GoalContributionsScreen} options={{ presentation: 'modal' }} />
+            <Stack.Screen name="EditContribution" component={EditContributionScreen} />
           </>
         ) : user ? (
           <Stack.Screen name="JoinHousehold" component={JoinHouseholdScreen} />

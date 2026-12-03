@@ -48,13 +48,33 @@ async def check_bills(conn):
         remind_at = bill["remind_days"] if bill["remind_days"] is not None else 2
         if days_away not in (0, remind_at):
             continue
-        split_rows = await conn.fetch(
-            "select member_id from bill_splits where bill_id = $1", bill["id"]
+
+        splits = await conn.fetch(
+            "select member_id, share_amount, paid from bill_splits where bill_id = $1", bill["id"]
         )
-        participant_ids = [r["member_id"] for r in split_rows]
-        tokens = await _tokens_for_members(conn, participant_ids)
+        contributions = await conn.fetch(
+            "select member_id, amount_contributed from bill_contributions where bill_id = $1", bill["id"]
+        )
+        contributed_by = {}
+        for c in contributions:
+            contributed_by[c["member_id"]] = (
+                contributed_by.get(c["member_id"], Decimal("0")) + c["amount_contributed"]
+            )
+
         when = "today" if days_away == 0 else f"in {days_away} days"
-        await push.send_push_notification(tokens, bill["name"], f"{bill['name']} is due {when}.")
+
+        for split in splits:
+            if split["paid"]:
+                continue
+            owed = max(split["share_amount"] - contributed_by.get(split["member_id"], Decimal("0")), Decimal("0"))
+            if owed <= 0:
+                continue
+            tokens = await _tokens_for_member(conn, split["member_id"])
+            await push.send_push_notification(
+                tokens,
+                bill["name"],
+                f"{bill['name']} is due {when} — you owe ₦{owed:,.0f}.",
+            )
 
 
 async def run_reminders():

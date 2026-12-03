@@ -183,14 +183,18 @@ async def complete_rotation(rotation_id: UUID, payload: RotationComplete, uid: s
             rotation_id, completed_by, payload.amount,
         )
 
+        owing_members = []
         if rotation["split_cost"] and payload.amount is not None and participant_ids:
             shares = split_amount(payload.amount, [str(pid) for pid in participant_ids], {})
             for member_id, share_amount in shares.items():
+                is_payer = member_id == str(completed_by)
                 await conn.execute(
                     "insert into rotation_history_splits (history_id, member_id, share_amount, paid) "
                     "values ($1, $2, $3, $4)",
-                    history["id"], member_id, share_amount, member_id == str(completed_by),
+                    history["id"], member_id, share_amount, is_payer,
                 )
+                if not is_payer:
+                    owing_members.append((member_id, share_amount))
 
         start = rotation["current_position"] % len(participant_ids) if participant_ids else 0
         queue = participant_ids[start:] + participant_ids[:start]
@@ -208,22 +212,41 @@ async def complete_rotation(rotation_id: UUID, payload: RotationComplete, uid: s
             date.today(), rotation_id,
         )
 
-        # Whoever is now at the front of the queue is up next — tell them
-        # immediately, rather than waiting for the scheduled due-date reminder.
         next_member_id = new_order[0] if new_order else None
-        tokens = []
+        next_tokens = []
         if next_member_id and next_member_id != completed_by:
             token_rows = await conn.fetch(
                 "select token from device_tokens where member_id = $1", next_member_id
             )
-            tokens = [r["token"] for r in token_rows]
+            next_tokens = [r["token"] for r in token_rows]
+
+        payer = await conn.fetchrow("select display_name from members where id = $1", completed_by)
+        payer_name = payer["display_name"] if payer else "Someone"
+
+        owing_tokens_by_member: dict = {}
+        if owing_members:
+            token_rows = await conn.fetch(
+                "select member_id, token from device_tokens where member_id = ANY($1::uuid[])",
+                [member_id for member_id, _ in owing_members],
+            )
+            for row in token_rows:
+                owing_tokens_by_member.setdefault(row["member_id"], []).append(row["token"])
 
         result = await _fetch_rotation_out(conn, rotation_id)
 
-    if tokens:
+    if next_tokens:
         await push.send_push_notification(
-            tokens, rotation["name"], f"It's your turn for {rotation['name']}."
+            next_tokens, rotation["name"], f"It's your turn for {rotation['name']}."
         )
+
+    for member_id, share_amount in owing_members:
+        tokens = owing_tokens_by_member.get(member_id, [])
+        if tokens:
+            await push.send_push_notification(
+                tokens,
+                "Rotation cost split",
+                f"{payer_name} covered {rotation['name']} — you owe ₦{share_amount:,.0f}.",
+            )
 
     return result
 

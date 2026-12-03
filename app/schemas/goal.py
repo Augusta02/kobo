@@ -20,11 +20,13 @@ class ContributionCreate(BaseModel):
 
 
 class ContributionOut(BaseModel):
+    id: UUID
     member_id: UUID
     amount: Decimal
     contributed_at: datetime
 
-
+class ContributionUpdate(BaseModel):
+    amount: Decimal | None = None
 class ParticipantOut(BaseModel):
     member_id: UUID
     share_amount: Decimal

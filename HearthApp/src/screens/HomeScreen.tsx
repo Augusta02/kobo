@@ -13,6 +13,7 @@ import BalancePill from '../components/BalancePill';
 import { colors, fontFamily, spacing, radius } from '../theme';
 import { api } from '../lib/apiClient';
 import { subscribeToDataChanged } from '../lib/events';
+import { daysUntil, dueLabel, isDueSoon } from '../lib/dueDate';
 
 type BillSplit = { member_id: string; share_amount: number; paid: boolean };
 type Bill = {
@@ -22,6 +23,7 @@ type Bill = {
   num_days: number;
   next_due_date: string | null;
   is_due: boolean;
+  remind_days:  number | null;
   splits: BillSplit[];
 };
 
@@ -33,13 +35,6 @@ type BillBalance = {
   amount: number;
 };
 
-type ExpenseBalance = {
-  expense_id: string;
-  expense_name: string;
-  from_member_id: string;
-  to_member_id: string;
-  amount: number;
-};
 
 type Rotation = {
   id: string;
@@ -57,35 +52,19 @@ function formatNaira(value: number) {
   return `₦${Math.round(value).toLocaleString()}`;
 }
 
-function daysUntil(dateStr: string | null) {
-  if (!dateStr) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const due = new Date(dateStr);
-  due.setHours(0, 0, 0, 0);
-  return Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-}
-
-function dueLabel(isDue: boolean, daysAway: number | null) {
-  if (isDue || (daysAway !== null && daysAway <= 0)) return 'due now';
-  if (daysAway === 1) return 'due tomorrow';
-  if (daysAway !== null) return `due in ${daysAway} days`;
-  return '';
-}
 
 const quickActions = [
   { label: 'Bills', icon: 'credit-card' as const, tone: 'primary' as const, screen: 'Bills' },
   { label: 'Rotations', icon: 'refresh-cw' as const, tone: 'secondary' as const, screen: 'Rotations' },
   { label: 'Goals', icon: 'target' as const, tone: 'success' as const, screen: 'Goals' },
   { label: 'Invite', icon: 'user-plus' as const, tone: 'warning' as const, screen: 'Invite' },
+  { label: 'History', icon: 'clock' as const, tone: 'secondary' as const, screen: 'ExpenseHistory' },
 ];
-
 export default function HomeScreen() {
   const navigation = useNavigation();
   const { household, member, members, allMembers, signOut } = useAuth();
   const [bills, setBills] = useState<Bill[]>([]);
   const [billBalances, setBillBalances] = useState<BillBalance[]>([]);
-  const [expenseBalances, setExpenseBalances] = useState<ExpenseBalance[]>([]);
   const [rotations, setRotations] = useState<Rotation[]>([]);
   const [balances, setBalances] = useState<Balance[]>([]);
   const [loading, setLoading] = useState(true);
@@ -94,18 +73,16 @@ export default function HomeScreen() {
     if (!household) return;
     setLoading(true);
     try {
-      const [billsData, rotationsData, balancesData, billBalancesData, expenseBalancesData] = await Promise.all([
+      const [billsData, rotationsData, balancesData, billBalancesData] = await Promise.all([
         api.get<Bill[]>(`/households/${household.id}/bills`),
         api.get<Rotation[]>(`/households/${household.id}/rotations`),
         api.get<Balance[]>(`/households/${household.id}/balances`),
-        api.get<BillBalance[]>(`/households/${household.id}/bill-balances`),
-        api.get<ExpenseBalance[]>(`/households/${household.id}/expense-balances`),
+        api.get<BillBalance[]>(`/households/${household.id}/bill-balances`)
       ]);
       setBills(billsData);
       setRotations(rotationsData);
       setBalances(balancesData);
       setBillBalances(billBalancesData);
-      setExpenseBalances(expenseBalancesData);
     } catch (err) {
       console.error('Failed to load home data', err);
     } finally {
@@ -116,6 +93,8 @@ export default function HomeScreen() {
   useFocusEffect(
     useCallback(() => {
       loadData();
+      const interval = setInterval(loadData, 5 * 60 *1000);
+      return () => clearInterval(interval);
     }, [loadData])
   );
 
@@ -147,6 +126,42 @@ export default function HomeScreen() {
       loadData();
     } catch (err) {
       console.error('Failed to settle bill split', err);
+    }
+  }
+    async function handleSettleBillCycle(billId: string) {
+    if (!household) return;
+    try {
+      await api.patch(`/households/${household.id}/bills/${billId}/settle-cycle`);
+      loadData();
+    } catch (err) {
+      console.error('Failed to settle bill cycle', err);
+      Alert.alert('Error', 'Could not settle this cycle. Try again.');
+    }
+  }
+
+  function handleCompleteTurn(rotation: Rotation) {
+    const options = rotation.participant_ids.map((memberId) => ({
+      text: displayNameFor(memberId) + (memberId === rotation.current_member_id ? ' (their turn)' : ''),
+      onPress: () => submitRotationCompletion(rotation.id, memberId, rotation.current_member_id),
+    }));
+    Alert.alert(
+      'Who did this?',
+      `It's ${displayNameFor(rotation.current_member_id)}'s turn for ${rotation.name}.`,
+      [...options, { text: 'Cancel', style: 'cancel' }]
+    );
+  }
+
+  async function submitRotationCompletion(rotationId: string, completedByMemberId: string, currentMemberId: string | null) {
+    try {
+      const body: { amount: number; completed_by_member_id?: string } = { amount: 0 };
+      if (completedByMemberId !== currentMemberId) {
+        body.completed_by_member_id = completedByMemberId;
+      }
+      await api.post(`/rotations/${rotationId}/complete`, body);
+      loadData();
+    } catch (err) {
+      console.error('Failed to complete turn', err);
+      Alert.alert('Error', 'Could not mark this turn done. Try again.');
     }
   }
 
@@ -197,18 +212,108 @@ export default function HomeScreen() {
     (b) => b.from_member_id === member?.id || b.to_member_id === member?.id
   );
 
-  const myExpenseBalances = expenseBalances.filter(
-    (b) => b.from_member_id === member?.id || b.to_member_id === member?.id
-  );
-
-  const upcomingRotation = [...rotations]
-    .filter((r) => r.next_due_date)
-    .sort((a, b) => new Date(a.next_due_date!).getTime() - new Date(b.next_due_date!).getTime())[0];
-
-  const upcomingBills = [...bills]
+  // Bills close to renewal where I haven't paid my own share, and nobody's
+  // fronted it for me (that case is already in myBillBalances above) — not
+  // owed to a specific housemate, just an unsettled obligation, so it adds
+  // to the total as its own line instead of a person row.
+  const nearDueSelfOwedBills = bills
     .filter((b) => b.next_due_date)
-    .sort((a, b) => new Date(a.next_due_date!).getTime() - new Date(b.next_due_date!).getTime())
-    .slice(0, 2);
+    .filter((b) => {
+      const days = daysUntil(b.next_due_date);
+      const remindWindow = b.remind_days ?? 2;
+      return b.is_due || (days !== null && days <= remindWindow);
+    })
+    .map((b) => {
+      const mySplit = b.splits.find((s) => s.member_id === member?.id);
+      return mySplit && !mySplit.paid
+        ? { billId: b.id, billName: b.name, amount: Number(mySplit.share_amount) }
+        : null;
+    })
+    .filter((item): item is { billId: string; billName: string; amount: number } => item !== null)
+    .filter((item) => !myBillBalances.some((bb) => bb.bill_id === item.billId));
+
+  const nearDueSelfOwedTotal = nearDueSelfOwedBills.reduce((sum, b) => sum + b.amount, 0);
+  const iOweGrandTotal = iOweTotal + nearDueSelfOwedTotal;
+
+
+  type UpcomingItem = { kind: 'bill'; data: Bill } | { kind: 'rotation'; data: Rotation };
+
+  const allUpcoming: UpcomingItem[] = [
+    ...bills.filter((b) => b.next_due_date).map((b) => ({ kind: 'bill' as const, data: b })),
+    ...rotations.filter((r) => r.next_due_date).map((r) => ({ kind: 'rotation' as const, data: r })),
+  ].sort((a, b) => new Date(a.data.next_due_date!).getTime() - new Date(b.data.next_due_date!).getTime());
+
+  const thisWeek = allUpcoming.filter((item) => {
+    const days = daysUntil(item.data.next_due_date);
+    return item.data.is_due || (days !== null && days <= 7);
+  });
+
+  const comingUp = allUpcoming.filter((item) => !thisWeek.includes(item)).slice(0, 3);
+
+    function renderUpcomingItem(item: UpcomingItem) {
+    if (item.kind === 'rotation') {
+      const rotation = item.data;
+      return (
+        <Card key={`rotation-${rotation.id}`} style={styles.listCard}>
+          <View style={styles.listCardTop}>
+            <IconBadge tone="secondary">
+              <Feather name="refresh-cw" size={18} color={colors.secondary} />
+            </IconBadge>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>{rotation.name}</Text>
+              <Text style={[styles.rowSubtitle, isDueSoon(rotation.is_due, daysUntil(rotation.next_due_date)) && styles.rowSubtitleUrgent]}>
+                {dueLabel(rotation.is_due, daysUntil(rotation.next_due_date))}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => (navigation as any).navigate('EditRotation', { rotation })}
+              hitSlop={8}
+            >
+              <Feather name="edit-2" size={18} color={colors.textSecondary} />
+            </Pressable>
+          </View>
+          <View style={styles.listCardBottom}>
+            <Text style={styles.sharingCount}>{rotation.participant_ids.length} people</Text>
+            <AvatarStack
+              people={rotation.participant_ids.map((id) => ({
+                id,
+                initial: displayNameFor(id).charAt(0).toUpperCase(),
+              }))}
+              size={24}
+            />
+          </View>
+          <Pressable onPress={() => handleCompleteTurn(rotation)}>
+            <Text style={styles.settleLink}>Mark {displayNameFor(rotation.current_member_id)}'s turn done</Text>
+          </Pressable>
+        </Card>
+      );
+    }
+
+    const bill = item.data;
+    return (
+      <Pressable key={`bill-${bill.id}`} onPress={() => (navigation as any).navigate('EditBill', { bill })}>
+        <Card style={styles.listCard}>
+          <View style={styles.listCardTop}>
+            <IconBadge tone="primary">
+              <Feather name="credit-card" size={18} color={colors.primary} />
+            </IconBadge>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>{bill.name}</Text>
+              <Text style={[styles.rowSubtitle, isDueSoon(bill.is_due, daysUntil(bill.next_due_date)) && styles.rowSubtitleUrgent]}>
+                {dueLabel(bill.is_due, daysUntil(bill.next_due_date))}
+            </Text>
+            </View>
+            <MoneyText amount={formatNaira(bill.total_amount)} direction="neutral" size={14} />
+          </View>
+          {bill.is_due && (
+            <Pressable onPress={() => handleSettleBillCycle(bill.id)}>
+              <Text style={styles.settleLink}>Mark cycle settled</Text>
+            </Pressable>
+          )}
+        </Card>
+      </Pressable>
+    );
+  }
 
   function BalanceRow({ otherId, amount, youAreOwed }: { otherId: string; amount: number; youAreOwed: boolean }) {
     const otherName = displayNameFor(otherId);
@@ -274,16 +379,40 @@ export default function HomeScreen() {
                   </IconBadge>
                   <Text style={styles.cardTitle}>You owe</Text>
                 </View>
-                <BalancePill amount={formatNaira(iOweTotal)} direction="out" size="lg" />
+                <BalancePill amount={formatNaira(iOweGrandTotal)} direction="out" size="lg" />
               </View>
-              {iOwe.length === 0 ? (
+
+              {iOwe.length === 0 && nearDueSelfOwedBills.length === 0 ? (
                 <Text style={styles.emptyRowText}>You're all settled up.</Text>
               ) : (
-                iOwe.map((b, index) => (
-                  <View key={index} style={index > 0 && styles.rowDivider}>
-                    <BalanceRow otherId={b.to_member_id} amount={Number(b.amount)} youAreOwed={false} />
-                  </View>
-                ))
+                <>
+                  {iOwe.map((b, index) => (
+                    <View key={index} style={index > 0 && styles.rowDivider}>
+                      <BalanceRow otherId={b.to_member_id} amount={Number(b.amount)} youAreOwed={false} />
+                    </View>
+                  ))}
+                  {nearDueSelfOwedBills.map((item, index) => (
+                    <View key={item.billId} style={(iOwe.length > 0 || index > 0) && styles.rowDivider}>
+                      <View style={styles.balancePersonRow}>
+                        <View style={styles.balancePersonLeft}>
+                          <IconBadge tone="error" size={36}>
+                            <Feather name="credit-card" size={16} color={colors.error} />
+                          </IconBadge>
+                          <Text style={styles.balanceName}>{item.billName}</Text>
+                        </View>
+                        <View style={styles.balancePersonRight}>
+                          <BalancePill amount={formatNaira(item.amount)} direction="out" size="sm" />
+                          <Pressable
+                            onPress={() => member && handleSettleBillSplit(item.billId, member.id)}
+                            style={styles.settleLinkWrap}
+                          >
+                            <Text style={styles.settleLink}>Mark settled</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
+                  ))}
+                </>
               )}
             </Card>
 
@@ -332,75 +461,25 @@ export default function HomeScreen() {
               </Card>
             )}
 
-
-            {upcomingRotation && (
+            {thisWeek.length > 0 && (
               <>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>This week</Text>
                 </View>
-                <Card style={styles.listCard}>
-                  <View style={styles.listCardTop}>
-                    <IconBadge tone="secondary">
-                      <Feather name="refresh-cw" size={18} color={colors.secondary} />
-                    </IconBadge>
-                    <View style={styles.rowBody}>
-                      <Text style={styles.rowTitle}>{upcomingRotation.name}</Text>
-                      <Text style={styles.rowSubtitle}>
-                        {dueLabel(upcomingRotation.is_due, daysUntil(upcomingRotation.next_due_date))}
-                      </Text>
-                    </View>
-                    <Avatar
-                      initial={displayNameFor(upcomingRotation.current_member_id).charAt(0).toUpperCase()}
-                      variant="solid"
-                      size={34}
-                    />
-                  </View>
-                  <View style={styles.listCardBottom}>
-                    <Text style={styles.sharingText}>
-                      {displayNameFor(upcomingRotation.current_member_id)}'s turn
-                    </Text>
-                    <View style={styles.sharingRight}>
-                      <Text style={styles.sharingCount}>
-                        {upcomingRotation.participant_ids.length} people
-                      </Text>
-                      <AvatarStack
-                        people={upcomingRotation.participant_ids.map((id) => ({
-                          id,
-                          initial: displayNameFor(id).charAt(0).toUpperCase(),
-                        }))}
-                        size={24}
-                      />
-                    </View>
-                  </View>
-                </Card>
+                {thisWeek.map(renderUpcomingItem)}
               </>
             )}
 
-            {upcomingBills.length > 0 && (
+            {comingUp.length > 0 && (
               <>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>Coming up</Text>
                 </View>
-                {upcomingBills.map((bill, index) => (
-                  <Card key={bill.id} style={styles.rowCard}>
-                    <IconBadge tone={index % 2 === 0 ? 'primary' : 'secondary'}>
-                      <Feather
-                        name="credit-card"
-                        size={18}
-                        color={index % 2 === 0 ? colors.primary : colors.secondary}
-                      />
-                    </IconBadge>
-                    <View style={styles.rowBody}>
-                      <Text style={styles.rowTitle}>{bill.name}</Text>
-                      <Text style={styles.rowSubtitle}>{dueLabel(bill.is_due, daysUntil(bill.next_due_date))}</Text>
-                    </View>
-                    <MoneyText amount={formatNaira(bill.total_amount)} direction="neutral" size={14} />
-                  </Card>
-                ))}
+                {comingUp.map(renderUpcomingItem)}
               </>
             )}
 
-            {!upcomingRotation && upcomingBills.length === 0 && (
+            {thisWeek.length === 0 && comingUp.length === 0 && (
               <Text style={styles.emptyText}>Nothing due right now.</Text>
             )}
           </>
@@ -593,6 +672,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     marginTop: 2,
+  },
+  rowSubtitleUrgent: {
+    fontFamily: fontFamily.bold,
+    color: colors.error,
   },
   emptyText: {
     fontFamily: fontFamily.regular,

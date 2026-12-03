@@ -10,16 +10,25 @@ async function request<T>(
     throw new Error('Not signed in');
   }
 
-  const idToken = await user.getIdToken();
+  async function doFetch(forceRefresh: boolean) {
+    const idToken = await user!.getIdToken(forceRefresh);
+    return fetch(`${API_BASE_URL}${path}`, {
+      method: options.method ?? 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: options.method ?? 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let response = await doFetch(false);
+
+  if (response.status === 401) {
+    // Token was likely stale (e.g. the device slept for a long time) —
+    // force a real refresh from Firebase and try exactly once more.
+    response = await doFetch(true);
+  }
 
   if (!response.ok) {
     const text = await response.text();

@@ -201,7 +201,7 @@ async def update_bill(household_id: str, bill_id: str, body: BillUpdate, uid: st
         )
         if existing is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Bill not found")
-        
+
         member_ids_to_check = set()
         if body.participant_ids is not None:
             member_ids_to_check |= set(body.participant_ids)
@@ -218,6 +218,11 @@ async def update_bill(household_id: str, bill_id: str, body: BillUpdate, uid: st
             "UPDATE bills SET name=$1, total_amount=$2, num_days=$3, remind_days=$4 WHERE id=$5",
             name, total_amount, num_days, remind_days, bill_id,
         )
+
+        # Snapshot who was already paid before this update, so we can tell
+        # below whose split just flipped to paid.
+        before_splits = await conn.fetch("SELECT member_id, paid FROM bill_splits WHERE bill_id=$1", bill_id)
+        before_paid = {row["member_id"]: row["paid"] for row in before_splits}
 
         current_splits = await conn.fetch("SELECT member_id FROM bill_splits WHERE bill_id=$1", bill_id)
         current_participant_ids = {str(s["member_id"]) for s in current_splits}
@@ -243,15 +248,13 @@ async def update_bill(household_id: str, bill_id: str, body: BillUpdate, uid: st
                 )
                 contributions = [ContributionIn(**dict(c)) for c in existing_contributions]
 
-            # Amount or participants genuinely changed — this is the only case
-            # where everyone's paid status legitimately needs recomputing.
             await _write_splits(conn, bill_id, total_amount, participant_ids, contributions)
         elif body.contributions is not None:
-            # Just recording a contribution — update paid status for affected
-            # members only, leave everyone else untouched.
             await _update_contributions_only(conn, bill_id, body.contributions)
 
-        return await _fetch_bill_out(conn, bill_id)
+        bill_out = await _fetch_bill_out(conn, bill_id)
+
+    return bill_out
 
 
 @router.patch("/households/{household_id}/bills/{bill_id}/splits/{member_id}/settle", response_model=BillOut)

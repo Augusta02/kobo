@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View, Pressable, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import { useNavigation, useFocusEffect, useRoute } from '@react-navigation/native';
 import BackButton from '../components/BackButton';
 import PrimaryButton from '../components/PrimaryButton';
 import { colors, fontFamily, radius, spacing } from '../theme';
@@ -13,6 +13,8 @@ type Goal = { id: string; name: string };
 export default function AddContributionScreen() {
   const navigation = useNavigation();
   const { household, member } = useAuth();
+  const route = useRoute<any>();
+  const preselectedGoalId: string | undefined = route.params?.goalId;
   const [goals, setGoals] = useState<Goal[]>([]);
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [amount, setAmount] = useState('');
@@ -28,11 +30,11 @@ export default function AddContributionScreen() {
         .get<Goal[]>(`/households/${household.id}/goals`)
         .then((data) => {
           setGoals(data);
-          setSelectedGoalId((prev) => prev ?? data[0]?.id ?? null);
+          setSelectedGoalId((prev) => prev ?? preselectedGoalId ?? data[0]?.id ?? null);
         })
         .catch((err) => console.error('Failed to load goals', err))
         .finally(() => setLoading(false));
-    }, [household])
+    }, [household, preselectedGoalId])
   );
 
   async function handleSubmit() {
@@ -82,22 +84,28 @@ export default function AddContributionScreen() {
           <Text style={styles.emptyText}>No goals yet — start one first.</Text>
         ) : (
           <>
-            <View>
+              <View>
               <Text style={styles.label}>Contributing to</Text>
-              <View style={styles.pillRow}>
-                {goals.map((goal) => {
-                  const active = goal.id === selectedGoalId;
-                  return (
-                    <Pressable
-                      key={goal.id}
-                      onPress={() => setSelectedGoalId(goal.id)}
-                      style={[styles.pill, active && styles.pillActive]}
-                    >
-                      <Text style={[styles.pillLabel, active && styles.pillLabelActive]}>{goal.name}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              {preselectedGoalId ? (
+                <Text style={styles.selectedGoalName}>
+                  {goals.find((g) => g.id === preselectedGoalId)?.name ?? ''}
+                </Text>
+              ) : (
+                <View style={styles.pillRow}>
+                  {goals.map((goal) => {
+                    const active = goal.id === selectedGoalId;
+                    return (
+                      <Pressable
+                        key={goal.id}
+                        onPress={() => setSelectedGoalId(goal.id)}
+                        style={[styles.pill, active && styles.pillActive]}
+                      >
+                        <Text style={[styles.pillLabel, active && styles.pillLabelActive]}>{goal.name}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
             </View>
 
             <View>
@@ -138,6 +146,7 @@ const styles = StyleSheet.create({
   headerTitle: { fontFamily: fontFamily.extrabold, fontSize: 19, color: colors.textPrimary },
   content: { padding: spacing.lg, paddingBottom: spacing.xxl * 2, gap: spacing.lg },
   label: { fontFamily: fontFamily.semibold, fontSize: 12.5, color: colors.textSecondary, marginBottom: spacing.sm },
+  selectedGoalName: { fontFamily: fontFamily.bold, fontSize: 16, color: colors.textPrimary },
   emptyText: { fontFamily: fontFamily.regular, fontSize: 13, color: colors.textSecondary, textAlign: 'center', paddingVertical: spacing.lg },
   pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   pill: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: radius.full, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },

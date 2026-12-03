@@ -23,6 +23,7 @@ MIGRATION_ORDER = [
     "add_invite_name.sql",
     "member_left_at.sql",
     "add_settlements.sql",
+    "add_split_timestamps.sql"
 
 ]
 

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View, Pressable, Image, ActivityIndicator } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, View, Pressable, Image, ActivityIndicator} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
@@ -164,14 +164,14 @@ export default function LogExpenseScreen() {
 
     setSubmitting(true);
     try {
-      await api.post(`/households/${household.id}/expenses`, {
-        name: category,
-        category,
-        total_amount: amountValue,
-        participant_ids: participantIds,
-        contributions: [{ member_id: member.id, amount_contributed: amountValue }],
-        s3_key: s3Key,
-      });
+        await api.post(`/households/${household.id}/expenses`, {
+          name: category,
+          category,
+          total_amount: amountValue,
+          participant_ids: participantIds,
+          contributions: [{ member_id: member.id, amount_contributed: amountValue }],
+          s3_key: s3Key,
+        });
       navigation.goBack();
     } catch (err) {
       console.error('Failed to log expense', err);
