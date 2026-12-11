@@ -114,12 +114,23 @@ async def create_expense(household_id: str, body: ExpenseCreate, uid: str = Depe
 @router.get("/households/{household_id}/expenses", response_model=list[ExpenseOut])
 async def list_expenses(household_id: str, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn:
-        await _assert_member(conn, household_id, uid)
+        requester = await conn.fetchrow(
+            "SELECT id, joined_at FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid,
+        )
+        if not requester:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not a member of this household")
+
         expenses = await conn.fetch(
-            "SELECT id FROM expenses WHERE household_id=$1 ORDER BY created_at DESC", household_id
+            "SELECT e.id FROM expenses e WHERE e.household_id=$1 "
+            "AND (e.created_at >= $2 OR EXISTS ("
+            "  SELECT 1 FROM expense_splits es WHERE es.expense_id = e.id AND es.member_id = $3"
+            ")) ORDER BY e.created_at DESC",
+            household_id, requester["joined_at"], requester["id"],
         )
         return [await _fetch_expense_out(conn, expense["id"]) for expense in expenses]
 
+    
 @router.get("/households/{household_id}/expense-balances", response_model=list[ExpenseBalanceOut])
 async def get_expense_balances(household_id: str, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn:
@@ -162,11 +173,37 @@ async def get_expense_balances(household_id: str, uid: str = Depends(get_current
 @router.patch("/households/{household_id}/expenses/{expense_id}/splits/{member_id}/settle", response_model=ExpenseOut)
 async def settle_expense_split(household_id: str, expense_id: str, member_id: str, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn, conn.transaction():
-        await _assert_member(conn, household_id, uid)
+        requester = await conn.fetchrow(
+            "SELECT id FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid,
+        )
+        if not requester:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Not a member of this household")
+
         result = await conn.execute(
             "UPDATE expense_splits SET paid=true WHERE expense_id=$1 AND member_id=$2",
             expense_id, member_id,
         )
         if result == "UPDATE 0":
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Split not found")
-        return await _fetch_expense_out(conn, expense_id)
+
+        expense = await conn.fetchrow("SELECT name FROM expenses WHERE id=$1", expense_id)
+        settled_member = await conn.fetchrow("SELECT display_name FROM members WHERE id=$1", member_id)
+
+        splits = await conn.fetch("SELECT member_id FROM expense_splits WHERE expense_id=$1", expense_id)
+        contributions = await conn.fetch("SELECT member_id FROM expense_contributions WHERE expense_id=$1", expense_id)
+        involved_ids = {s["member_id"] for s in splits} | {c["member_id"] for c in contributions}
+        notify_ids = [mid for mid in involved_ids if str(mid) != str(requester["id"])]
+        tokens = await _tokens_for_members(conn, notify_ids)
+
+        expense_out = await _fetch_expense_out(conn, expense_id)
+
+    if tokens:
+        settled_name = settled_member["display_name"] if settled_member else "Someone"
+        await push.send_push_notification(
+            tokens,
+            "Expense settled",
+            f"{settled_name}'s share of {expense['name']} was marked as settled.",
+        )
+
+    return expense_out

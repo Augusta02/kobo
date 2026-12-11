@@ -79,10 +79,13 @@ export default function InviteScreen() {
     }
   }
 
-  async function handleCopyCode(code: string) {
-    await Clipboard.setStringAsync(code);
-    Alert.alert('Copied', `Code ${code} copied to your clipboard.`);
-  }
+const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+async function handleCopyCode(code: string) {
+  await Clipboard.setStringAsync(code);
+  setCopiedCode(code);
+  setTimeout(() => setCopiedCode((current) => (current === code ? null : current)), 2000);
+}
 
   function handleMakeAdmin(target: { id: string; display_name: string }) {
     if (!household) return;
@@ -240,7 +243,7 @@ export default function InviteScreen() {
                     <Text style={styles.memberStatusPending}>Invited · waiting to join</Text>
                   </View>
                   <Pressable onPress={() => handleCopyCode(invite.code)}>
-                    <Text style={styles.resendLink}>Copy code</Text>
+                    <Text style={styles.resendLink}>{copiedCode === invite.code ? 'Copied!' : 'Copy code'}</Text>
                   </Pressable>
                 </View>
               ))}

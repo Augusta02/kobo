@@ -14,6 +14,7 @@ from app.services import push
 router = APIRouter(tags=["rotations"])
 
 
+
 async def _assert_member(conn, household_id, uid):
     member = await conn.fetchrow(
         "select * from members where household_id = $1 and firebase_uid = $2",
@@ -35,6 +36,13 @@ async def _assert_household_members(conn, household_id, member_ids) -> None:
     if missing:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "All participants must be members of this household")
 
+async def _tokens_for_members(conn, member_ids):
+    if not member_ids:
+        return []
+    rows = await conn.fetch(
+        "select token from device_tokens where member_id = any($1::uuid[])", list(member_ids)
+    )
+    return [r["token"] for r in rows]
 
 async def _fetch_rotation_out(conn, rotation_id):
     rotation = await conn.fetchrow("select * from rotations where id = $1", rotation_id)
@@ -61,7 +69,7 @@ async def _fetch_rotation_out(conn, rotation_id):
         history.append({**dict(h), "splits": [dict(s) for s in split_rows]})
 
     current_member_id = rotation_engine.current_member(participant_ids, rotation["current_position"])
-    due_date = rotation_engine.next_due(rotation["last_completed_at"], rotation["num_days"])
+    due_date = rotation_engine.next_due(rotation["last_completed_at"], rotation["num_days"], rotation["created_at"])
 
     return {
         "id": rotation["id"],
@@ -80,7 +88,7 @@ async def _fetch_rotation_out(conn, rotation_id):
 @router.post("/households/{household_id}/rotations", response_model=RotationOut, status_code=201)
 async def create_rotation(household_id: UUID, payload: RotationCreate, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn, conn.transaction():
-        await _assert_member(conn, household_id, uid)
+        requester = await _assert_member(conn, household_id, uid)
         await _assert_household_members(conn, household_id, payload.participant_ids)
 
         rotation = await conn.fetchrow(
@@ -96,20 +104,33 @@ async def create_rotation(household_id: UUID, payload: RotationCreate, uid: str 
                 rotation_id, member_id, position,
             )
 
-        return await _fetch_rotation_out(conn, rotation_id)
+        notify_ids = [pid for pid in payload.participant_ids if str(pid) != str(requester["id"])]
+        tokens = await _tokens_for_members(conn, notify_ids)
+        result = await _fetch_rotation_out(conn, rotation_id)
+
+    if tokens:
+        await push.send_push_notification(
+            tokens,
+            "New rotation",
+            f"{payload.name} was added and you're in the rotation.",
+        )
+
+    return result
 
 
 @router.get("/households/{household_id}/rotations", response_model=list[RotationOut])
 async def list_rotations(household_id: UUID, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn:
-        await _assert_member(conn, household_id, uid)
+        requester = await _assert_member(conn, household_id, uid)
 
         rows = await conn.fetch(
-            "select id from rotations where household_id = $1 order by created_at",
-            household_id,
+            "select r.id from rotations r where r.household_id = $1 "
+            "and (r.created_at >= $2 or exists ("
+            "  select 1 from rotation_members rm where rm.rotation_id = r.id and rm.member_id = $3"
+            ")) order by r.created_at",
+            household_id, requester["joined_at"], requester["id"],
         )
         return [await _fetch_rotation_out(conn, r["id"]) for r in rows]
-
 
 @router.patch("/rotations/{rotation_id}", response_model=RotationOut)
 async def update_rotation(rotation_id: UUID, payload: RotationUpdate, uid: str = Depends(get_current_user)):

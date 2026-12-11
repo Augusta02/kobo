@@ -10,11 +10,15 @@ def advance(position, participant_count):
     return (position + 1) % participant_count
 
 
-def next_due(last_completed_at, num_days):
-    """When the next turn falls due. Nothing completed yet means it's due today."""
-    if last_completed_at is None:
-        return date.today()
-    return last_completed_at + timedelta(days=num_days)
+def next_due(last_completed_at, num_days, created_at=None):
+    """When the next turn falls due. Before the first turn is completed, the
+    first cycle counts num_days from when the rotation was created."""
+    if last_completed_at is not None:
+        return last_completed_at + timedelta(days=num_days)
+    if created_at is not None:
+        base = created_at.date() if hasattr(created_at, "date") else created_at
+        return base + timedelta(days=num_days)
+    return date.today()
 
 
 def is_due(due_date, today=None):

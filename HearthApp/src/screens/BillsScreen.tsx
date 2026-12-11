@@ -12,6 +12,7 @@ import { colors, fontFamily, spacing } from '../theme';
 import { useAuth } from '../lib/AuthContext';
 import { api } from '../lib/apiClient';
 import { daysUntil, dueLabel, isDueSoon } from '../lib/dueDate';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 
 type BillSplit = { member_id: string; share_amount: number; paid: boolean };
 type Bill = {
@@ -34,6 +35,7 @@ export default function BillsScreen() {
   const [bills, setBills] = useState<Bill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{id: String; name: string} | null>(null);
 
   const loadBills = useCallback(async () => {
     if (!household) return;
@@ -82,29 +84,22 @@ export default function BillsScreen() {
     }
   }
 
-  function handleDeleteBill(billId: string, billName: string) {
-    Alert.alert(
-      'Delete bill',
-      `Delete "${billName}"? This can't be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            if (!household) return;
-            try {
-              await api.delete(`/households/${household.id}/bills/${billId}`);
-              loadBills();
-            } catch (err) {
-              console.error('Failed to delete bill', err);
-              Alert.alert('Error', 'Could not delete the bill. Try again.');
-            }
-          },
-        },
-      ]
-    );
+function handleDeleteBill(billId: string, billName: string) {
+  setDeleteTarget({ id: billId, name: billName });
+}
+
+async function confirmDeleteBill() {
+  if (!deleteTarget || !household) return;
+  const { id } = deleteTarget;
+  setDeleteTarget(null);
+  try {
+    await api.delete(`/households/${household.id}/bills/${id}`);
+    loadBills();
+  } catch (err) {
+    console.error('Failed to delete bill', err);
+    Alert.alert('Error', 'Could not delete the bill. Try again.');
   }
+}
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -216,7 +211,15 @@ export default function BillsScreen() {
 
         <PrimaryButton label="Add a bill" onPress={() => navigation.navigate('CreateBill' as never)} />
       </ScrollView>
+      <ConfirmDeleteModal
+        visible={!!deleteTarget}
+        title="Delete bill"
+        message={`Delete "${deleteTarget?.name}"? This can't be undone.`}
+        onConfirm={confirmDeleteBill}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </SafeAreaView>
+    
   );
 }
 

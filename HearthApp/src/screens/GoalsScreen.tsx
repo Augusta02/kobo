@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { subscribeToDataChanged } from '../lib/events';
+import { subscribeToDataChanged, emitDataChanged } from '../lib/events';
 import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
@@ -11,6 +11,8 @@ import { colors, fontFamily, spacing, radius } from '../theme';
 import { useAuth } from '../lib/AuthContext';
 import { api } from '../lib/apiClient';
 import PrimaryButton from '../components/PrimaryButton';
+import InviteToGoalSheet from '../components/InviteToGoalSheet';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 
 type GoalParticipant = {
   member_id: string;
@@ -37,7 +39,13 @@ type Goal = {
   participants: GoalParticipant[];
 };
 
-
+type GoalInvite = {
+  id: string;
+  goal_id: string;
+  goal_name: string;
+  invited_by_name: string;
+  created_at: string;
+};
 
 // Complementary to the theme's green (primary/success/secondary), chosen so
 // each contributor's segment reads as distinct at a glance rather than
@@ -71,9 +79,14 @@ function buildSegments(goal: Goal) {
 
 export default function GoalsScreen() {
   const navigation = useNavigation();
-  const { household, members } = useAuth();
+  const { household,member, members } = useAuth();
   const [goals, setGoals] = useState<Goal[]>([]);
   const [loading, setLoading] = useState(true);
+  const [invites, setInvites] = useState<GoalInvite[]>([]);
+  const [inviteTarget, setInviteTarget] = useState<{ id: string; name: string; participantIds: string[] } | null>(null);
+  const [respondingId, setRespondingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+
 
   const loadGoals = useCallback(async () => {
     if (!household) return;
@@ -87,49 +100,113 @@ export default function GoalsScreen() {
     }
   }, [household]);
 
+  const loadInvites = useCallback(async () => {
+    if (!household) return;
+    try {
+      const data = await api.get<GoalInvite[]>(`/households/${household.id}/goal-invites`);
+      setInvites(data);
+    } catch (err) {
+      console.error('Failed to load goal invites', err);
+    }
+  }, [household]);
+
   useFocusEffect(
     useCallback(() => {
       loadGoals();
-      const interval = setInterval(loadGoals, 5 * 60 * 1000);
+      loadInvites();
+      const interval = setInterval(() => {
+        loadGoals();
+        loadInvites();
+      }, 5 * 60 * 1000);
       return () => clearInterval(interval);
-    }, [loadGoals])
+    }, [loadGoals, loadInvites])
   );
 
   useEffect(() => {
-    const unsubscribe = subscribeToDataChanged(loadGoals);
-    return unsubscribe;
-  }, [loadGoals]);
+    const unsubscribeGoals = subscribeToDataChanged(loadGoals);
+    const unsubscribeInvites = subscribeToDataChanged(loadInvites);
+    return () => {
+      unsubscribeGoals();
+      unsubscribeInvites();
+    };
+  }, [loadGoals, loadInvites]);
+
   const nameFor = (memberId: string) =>
     members.find((m) => m.id === memberId)?.display_name ?? 'Someone';
 
-  function handleDeleteGoal(goalId: string, goalName: string) {
-    Alert.alert(
-      'Delete goal',
-      `Delete "${goalName}"? This can't be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await api.delete(`/goals/${goalId}`);
-              loadGoals();
-            } catch (err) {
-              console.error('Failed to delete goal', err);
-              Alert.alert('Error', 'Could not delete the goal. Try again.');
-            }
-          },
-        },
-      ]
-    );
+function handleDeleteGoal(goalId: string, goalName: string) {
+  setDeleteTarget({ id: goalId, name: goalName });
+}
+
+async function confirmDeleteGoal() {
+  if (!deleteTarget) return;
+  const { id } = deleteTarget;
+  setDeleteTarget(null);
+  try {
+    await api.delete(`/goals/${id}`);
+    loadGoals();
+  } catch (err) {
+    console.error('Failed to delete goal', err);
+    Alert.alert('Error', 'Could not delete the goal. Try again.');
+  }
+}
+
+  async function handleAcceptInvite(invite: GoalInvite) {
+    setRespondingId(invite.id);
+    try {
+      await api.post(`/goal-invites/${invite.id}/accept`, {});
+      emitDataChanged();
+      loadGoals();
+      loadInvites();
+    } catch (err) {
+      console.error('Failed to accept goal invite', err);
+      Alert.alert('Error', "Couldn't accept that invite. Try again.");
+    } finally {
+      setRespondingId(null);
+    }
+  }
+
+  function handleDeclineInvite(invite: GoalInvite) {
+    setRespondingId(invite.id);
+    api.post(`/goal-invites/${invite.id}/decline`, {})
+      .then(() => loadInvites())
+      .catch((err) => {
+        console.error('Failed to decline goal invite', err);
+        Alert.alert('Error', "Couldn't decline that invite. Try again.");
+      })
+      .finally(() => setRespondingId(null));
   }
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.title}>Goals</Text>
-
+        {invites.map((invite) => (
+          <View key={invite.id} style={styles.inviteBanner}>
+            <View style={styles.inviteBannerRow}>
+              <View style={styles.inviteBannerAvatar}>
+                <Text style={styles.inviteBannerInitial}>{invite.invited_by_name.charAt(0).toUpperCase()}</Text>
+              </View>
+              <View style={styles.inviteBannerBody}>
+                <Text style={styles.inviteBannerText}>
+                  {invite.invited_by_name} invited you to join "{invite.goal_name}"
+                </Text>
+              </View>
+            </View>
+            {respondingId === invite.id ? (
+              <ActivityIndicator color={colors.primary} style={{ marginLeft: 50 }} />
+            ) : (
+              <View style={styles.inviteBannerActions}>
+                <Pressable onPress={() => handleAcceptInvite(invite)} style={styles.acceptButton}>
+                  <Text style={styles.acceptButtonLabel}>Accept</Text>
+                </Pressable>
+                <Pressable onPress={() => handleDeclineInvite(invite)}>
+                  <Text style={styles.declineButtonLabel}>Decline</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        ))}
         {loading ? (
           <ActivityIndicator color={colors.primary} />
         ) : goals.length === 0 ? (
@@ -165,6 +242,21 @@ export default function GoalsScreen() {
                   >
                     <Feather name="edit-2" size={16} color={colors.textSecondary} />
                   </Pressable>
+                  {member?.is_admin && !goal.is_complete && (
+                    <Pressable
+                      onPress={() =>
+                        setInviteTarget({
+                          id: goal.id,
+                          name: goal.name,
+                          participantIds: goal.participants.map((p) => p.member_id),
+                        })
+                      }
+                      hitSlop={8}
+                      style={styles.iconSpacing}
+                    >
+                      <Feather name="user-plus" size={16} color={colors.primary} />
+                    </Pressable>
+                  )}
                   <Pressable onPress={() => handleDeleteGoal(goal.id, goal.name)} hitSlop={8}>
                     <Feather name="trash-2" size={16} color={colors.textSecondary} />
                   </Pressable>
@@ -209,6 +301,21 @@ export default function GoalsScreen() {
 
         <PrimaryButton label="+ Start a new goal" onPress={() => navigation.navigate('CreateGoal' as never)} />
       </ScrollView>
+
+      <InviteToGoalSheet
+        visible={!!inviteTarget}
+        goalId={inviteTarget?.id ?? ''}
+        goalName={inviteTarget?.name ?? ''}
+        excludeMemberIds={inviteTarget?.participantIds ?? []}
+        onClose={() => setInviteTarget(null)}
+      />
+      <ConfirmDeleteModal
+        visible={!!deleteTarget}
+        title="Delete goal"
+        message={`Delete "${deleteTarget?.name}"? This can't be undone.`}
+        onConfirm={confirmDeleteGoal}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -294,6 +401,67 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+  },
+    inviteBanner: {
+    backgroundColor: colors.surface,
+    borderWidth: 1.5,
+    borderColor: '#C7CDBC',
+    borderStyle: 'dashed',
+    borderRadius: radius.card,
+    padding: 14,
+    gap: 10,
+  },
+  inviteBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  inviteBannerAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: radius.full,
+    backgroundColor: colors.surface,
+    borderWidth: 1.5,
+    borderColor: '#C7CDBC',
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inviteBannerInitial: {
+    fontFamily: fontFamily.bold,
+    fontSize: 14,
+    color: colors.warning,
+  },
+  inviteBannerBody: {
+    flex: 1,
+  },
+  inviteBannerText: {
+    fontFamily: fontFamily.bold,
+    fontSize: 13.5,
+    color: colors.textPrimary,
+    lineHeight: 18,
+  },
+  inviteBannerActions: {
+    flexDirection: 'row',
+    gap: spacing.md,
+    paddingLeft: 50,
+  },
+  acceptButton: {
+    backgroundColor: colors.primary,
+    borderRadius: radius.full,
+    paddingVertical: 7,
+    paddingHorizontal: 16,
+  },
+  acceptButtonLabel: {
+    fontFamily: fontFamily.bold,
+    fontSize: 12.5,
+    color: colors.surface,
+  },
+  declineButtonLabel: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 12.5,
+    color: colors.textSecondary,
+    paddingVertical: 7,
   },
   historyLink: {
     fontFamily: fontFamily.semibold,

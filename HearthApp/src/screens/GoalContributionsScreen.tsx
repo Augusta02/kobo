@@ -9,6 +9,7 @@ import { colors, fontFamily, spacing } from '../theme';
 import { useAuth } from '../lib/AuthContext';
 import { api } from '../lib/apiClient';
 import { subscribeToDataChanged, emitDataChanged } from '../lib/events';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 
 type GoalContribution = { id: string; member_id: string; amount: number; contributed_at: string };
 type Goal = { id: string; contributions: GoalContribution[] };
@@ -27,6 +28,7 @@ export default function GoalContributionsScreen() {
   const { household,member, members } = useAuth();
   const [contributions, setContributions] = useState<GoalContribution[]>([]);
   const [loading, setLoading] = useState(true);
+  const [deleteTarget, setDeleteTarget] = useState<GoalContribution | null>(null);
 
   const load = useCallback(async () => {
     if (!household) return;
@@ -55,29 +57,23 @@ export default function GoalContributionsScreen() {
   const nameFor = (memberId: string) =>
     members.find((m) => m.id === memberId)?.display_name ?? 'Someone';
 
-  function handleDelete(contribution: GoalContribution) {
-    Alert.alert(
-      'Delete contribution',
-      `Delete ${nameFor(contribution.member_id)}'s ${formatMoney(contribution.amount)} contribution? This can't be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await api.delete(`/goals/${goalId}/contributions/${contribution.id}`);
-              emitDataChanged();
-              load();
-            } catch (err) {
-              console.error('Failed to delete contribution', err);
-              Alert.alert('Error', 'Could not delete the contribution. Try again.');
-            }
-          },
-        },
-      ]
-    );
+function handleDelete(contribution: GoalContribution) {
+  setDeleteTarget(contribution);
+}
+
+async function confirmDeleteContribution() {
+  if (!deleteTarget) return;
+  const { id } = deleteTarget;
+  setDeleteTarget(null);
+  try {
+    await api.delete(`/goals/${goalId}/contributions/${id}`);
+    emitDataChanged();
+    load();
+  } catch (err) {
+    console.error('Failed to delete contribution', err);
+    Alert.alert('Error', 'Could not delete the contribution. Try again.');
   }
+}
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -117,6 +113,17 @@ export default function GoalContributionsScreen() {
           ))
         )}
       </ScrollView>
+      <ConfirmDeleteModal
+        visible={!!deleteTarget}
+        title="Delete contribution"
+        message={
+          deleteTarget
+            ? `Delete ${nameFor(deleteTarget.member_id)}'s ${formatMoney(deleteTarget.amount)} contribution? This can't be undone.`
+            : ''
+        }
+        onConfirm={confirmDeleteContribution}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </SafeAreaView>
   );
 }

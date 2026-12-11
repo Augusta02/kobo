@@ -34,7 +34,15 @@ class ParticipantOut(BaseModel):
     remaining: Decimal
     is_complete: bool
 
+class GoalInviteCreate(BaseModel):
+    member_id: UUID
 
+class GoalInviteOut(BaseModel):
+    id: UUID
+    goal_id: UUID
+    goal_name: str
+    invited_by_name: str
+    created_at: datetime
 class GoalOut(BaseModel):
     id: UUID
     name: str

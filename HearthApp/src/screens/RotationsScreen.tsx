@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator, Alert } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, Pressable, ActivityIndicator, Alert, Modal } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
@@ -7,10 +7,11 @@ import Card from '../components/Card';
 import IconBadge from '../components/IconBadge';
 import AvatarStack from '../components/AvatarStack';
 import PrimaryButton from '../components/PrimaryButton';
-import { colors, fontFamily, spacing } from '../theme';
+import { colors, fontFamily, radius, spacing } from '../theme';
 import { useAuth } from '../lib/AuthContext';
 import { api } from '../lib/apiClient';
 import { daysUntil, dueLabel, isDueSoon } from '../lib/dueDate';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 
 type Rotation = {
   id: string;
@@ -28,6 +29,8 @@ export default function RotationsScreen() {
   const [rotations, setRotations] = useState<Rotation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [turnPicker, setTurnPicker] = useState<Rotation | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
 
   const loadRotations = useCallback(async () => {
     if (!household) return;
@@ -55,18 +58,11 @@ export default function RotationsScreen() {
   }
 
   function handleCompleteTurn(rotation: Rotation) {
-    const options = rotation.participant_ids.map((memberId) => ({
-      text: displayNameFor(memberId) + (memberId === rotation.current_member_id ? ' (their turn)' : ''),
-      onPress: () => submitCompletion(rotation.id, memberId, rotation.current_member_id),
-    }));
-    Alert.alert(
-      'Who did this?',
-      `It's ${displayNameFor(rotation.current_member_id)}'s turn for ${rotation.name}.`,
-      [...options, { text: 'Cancel', style: 'cancel' }]
-    );
+    setTurnPicker(rotation);
   }
 
   async function submitCompletion(rotationId: string, completedByMemberId: string, currentMemberId: string | null) {
+    setTurnPicker(null);
     try {
       const body: { amount: number; completed_by_member_id?: string } = { amount: 0 };
       if (completedByMemberId !== currentMemberId) {
@@ -80,29 +76,22 @@ export default function RotationsScreen() {
     }
   }
 
-  function handleDeleteRotation(rotationId: string, rotationName: string) {
-    Alert.alert(
-      'Delete rotation',
-      `Delete "${rotationName}"? This can't be undone.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            if (!household) return;
-            try {
-              await api.delete(`/households/${household.id}/rotations/${rotationId}`);
-              loadRotations();
-            } catch (err) {
-              console.error('Failed to delete rotation', err);
-              Alert.alert('Error', 'Could not delete the rotation. Try again.');
-            }
-          },
-        },
-      ]
-    );
+function handleDeleteRotation(rotationId: string, rotationName: string) {
+  setDeleteTarget({ id: rotationId, name: rotationName });
+}
+
+async function confirmDeleteRotation() {
+  if (!deleteTarget || !household) return;
+  const { id } = deleteTarget;
+  setDeleteTarget(null);
+  try {
+    await api.delete(`/rotations/${id}`);
+    loadRotations();
+  } catch (err) {
+    console.error('Failed to delete rotation', err);
+    Alert.alert('Error', 'Could not delete the rotation. Try again.');
   }
+}
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -178,6 +167,42 @@ export default function RotationsScreen() {
 
         <PrimaryButton label="Add a rotation" onPress={() => navigation.navigate('CreateRotation' as never)} />
       </ScrollView>
+
+      <Modal visible={!!turnPicker} transparent animationType="fade" onRequestClose={() => setTurnPicker(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setTurnPicker(null)} />
+        <View style={styles.modalSheet}>
+          <Text style={styles.modalTitle}>Who did this?</Text>
+          {turnPicker && (
+            <Text style={styles.modalSubtitle}>
+              It's {displayNameFor(turnPicker.current_member_id)}'s turn for {turnPicker.name}.
+            </Text>
+          )}
+          <View style={styles.modalOptions}>
+            {turnPicker?.participant_ids.map((memberId) => (
+              <Pressable
+                key={memberId}
+                style={styles.modalOption}
+                onPress={() => submitCompletion(turnPicker.id, memberId, turnPicker.current_member_id)}
+              >
+                <Text style={styles.modalOptionLabel}>
+                  {displayNameFor(memberId)}
+                  {memberId === turnPicker.current_member_id ? ' (their turn)' : ''}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <Pressable style={styles.modalCancel} onPress={() => setTurnPicker(null)}>
+            <Text style={styles.modalCancelLabel}>Cancel</Text>
+          </Pressable>
+        </View>
+      </Modal>
+      <ConfirmDeleteModal
+        visible={!!deleteTarget}
+        title="Delete rotation"
+        message={`Delete "${deleteTarget?.name}"? This can't be undone.`}
+        onConfirm={confirmDeleteRotation}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </SafeAreaView>
   );
 }
@@ -260,5 +285,58 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.semibold,
     fontSize: 13,
     color: colors.primary,
+  },
+  modalBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(32,37,33,0.35)',
+  },
+  modalSheet: {
+    position: 'absolute',
+    left: spacing.lg,
+    right: spacing.lg,
+    top: '30%',
+    backgroundColor: colors.surface,
+    borderRadius: radius.card,
+    padding: spacing.lg,
+    gap: spacing.sm,
+  },
+  modalTitle: {
+    fontFamily: fontFamily.extrabold,
+    fontSize: 16,
+    color: colors.textPrimary,
+  },
+  modalSubtitle: {
+    fontFamily: fontFamily.regular,
+    fontSize: 13,
+    color: colors.textSecondary,
+    marginBottom: spacing.sm,
+  },
+  modalOptions: {
+    gap: spacing.xs,
+  },
+  modalOption: {
+    paddingVertical: 12,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radius.button,
+    backgroundColor: colors.background,
+  },
+  modalOptionLabel: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 14,
+    color: colors.textPrimary,
+  },
+  modalCancel: {
+    marginTop: spacing.sm,
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  modalCancelLabel: {
+    fontFamily: fontFamily.semibold,
+    fontSize: 14,
+    color: colors.textSecondary,
   },
 });

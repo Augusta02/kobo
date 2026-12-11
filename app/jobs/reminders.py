@@ -29,7 +29,7 @@ async def check_rotations(conn):
         participant_ids = [r["member_id"] for r in member_rows]
         if not participant_ids:
             continue
-        due_date = rotation_engine.next_due(rotation["last_completed_at"], rotation["num_days"])
+        due_date = rotation_engine.next_due(rotation["last_completed_at"], rotation["num_days"], rotation["created_at"])
         days_away = (due_date - date.today()).days
         remind_at = rotation["remind_days"] if rotation["remind_days"] is not None else 2
         if days_away not in (0, remind_at):

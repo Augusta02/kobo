@@ -1,10 +1,21 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-
+from fastapi import APIRouter, Depends, HTTPException, Request, Response,status
+import httpx
 from app.core.security import get_current_user
 from app.db.pool import get_pool
 from app.schemas.device import DeviceTokenCreate, DeviceTokenOut
 
 router = APIRouter(tags=["devices"])
+
+@router.post("/push/expo-token-proxy")
+async def expo_token_proxy(request: Request):
+    body = await request.body()
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(
+            "https://exp.host/--/api/v2/push/getExpoPushToken",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+    return Response(content=resp.content, status_code=resp.status_code, media_type="application/json")
 
 
 @router.post("/devices", response_model=DeviceTokenOut, status_code=status.HTTP_201_CREATED)

@@ -146,8 +146,20 @@ async def create_bill(household_id: str, body: BillCreate, uid: str = Depends(ge
 @router.get("/households/{household_id}/bills", response_model=list[BillOut])
 async def list_bills(household_id: str, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn:
-        await _assert_member(conn, household_id, uid)
-        bills = await conn.fetch("SELECT id FROM bills WHERE household_id=$1", household_id)
+        requester = await conn.fetchrow(
+            "SELECT id, joined_at FROM members WHERE household_id=$1 AND firebase_uid=$2",
+            household_id, uid,
+        )
+        if not requester:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this household")
+
+        bills = await conn.fetch(
+            "SELECT b.id FROM bills b WHERE b.household_id=$1 "
+            "AND (b.created_at >= $2 OR EXISTS ("
+            "  SELECT 1 FROM bill_splits bs WHERE bs.bill_id = b.id AND bs.member_id = $3"
+            ")) ORDER BY b.created_at",
+            household_id, requester["joined_at"], requester["id"],
+        )
         return [await _fetch_bill_out(conn, b["id"]) for b in bills]
 
 @router.get("/households/{household_id}/bill-balances", response_model=list[BillBalanceOut])

@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from app.core.security import get_current_user
 from app.db.pool import get_pool
-from app.schemas.goal import GoalCreate, GoalUpdate, ContributionCreate, ContributionUpdate, GoalOut
+from app.schemas.goal import GoalCreate, GoalUpdate, ContributionCreate, ContributionUpdate, GoalInviteCreate, GoalInviteOut, GoalOut
 from app.services.splitting import split_amount
 from app.services import push
 
@@ -114,11 +114,13 @@ async def create_goal(household_id: UUID, payload: GoalCreate, uid: str = Depend
 @router.get("/households/{household_id}/goals", response_model=list[GoalOut])
 async def list_goals(household_id: UUID, uid: str = Depends(get_current_user)):
     async with get_pool().acquire() as conn:
-        await _assert_member(conn, household_id, uid)
+        requester = await _assert_member(conn, household_id, uid)
 
         rows = await conn.fetch(
-            "select id from goals where household_id = $1 order by created_at",
-            household_id,
+            "select id from goals where household_id = $1 "
+            "and exists (select 1 from goal_participants where goal_id = goals.id and member_id = $2) "
+            "order by created_at",
+            household_id, requester["id"],
         )
         return [await _fetch_goal_out(conn, r["id"]) for r in rows]
 
@@ -286,6 +288,162 @@ async def update_goal(goal_id: UUID, payload: GoalUpdate, uid: str = Depends(get
             )
 
         return await _fetch_goal_out(conn, goal_id)
+
+
+@router.post("/goals/{goal_id}/invite", response_model=GoalInviteOut, status_code=201)
+async def invite_to_goal(goal_id: UUID, payload: GoalInviteCreate, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn, conn.transaction():
+        goal = await conn.fetchrow("select * from goals where id = $1", goal_id)
+        if not goal:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Goal not found")
+
+        requester = await _assert_member(conn, goal["household_id"], uid)
+        if not requester["is_admin"]:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the household admin can invite someone to a goal")
+
+        target = await conn.fetchrow(
+            "select id, display_name from members where id = $1 and household_id = $2 and left_at is null",
+            payload.member_id, goal["household_id"],
+        )
+        if not target:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Member not found in this household")
+
+        already_participant = await conn.fetchrow(
+            "select 1 from goal_participants where goal_id = $1 and member_id = $2",
+            goal_id, payload.member_id,
+        )
+        if already_participant:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Already a participant in this goal")
+
+        contributed_total = await conn.fetchval(
+            "select coalesce(sum(amount), 0) from goal_contributions where goal_id = $1", goal_id
+        )
+        if contributed_total >= goal["target_amount"]:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "This goal is already complete")
+
+        existing_invite = await conn.fetchrow(
+            "select 1 from goal_invites where goal_id = $1 and member_id = $2",
+            goal_id, payload.member_id,
+        )
+        if existing_invite:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Already invited to this goal")
+
+        invite = await conn.fetchrow(
+            "insert into goal_invites (goal_id, member_id, invited_by) values ($1, $2, $3) "
+            "returning id, goal_id, member_id, invited_by, created_at",
+            goal_id, payload.member_id, requester["id"],
+        )
+
+        token_rows = await conn.fetch(
+            "select token from device_tokens where member_id = $1", payload.member_id
+        )
+        tokens = [r["token"] for r in token_rows]
+
+    if tokens:
+        await push.send_push_notification(
+            tokens,
+            "Goal invite",
+            f"{requester['display_name']} invited you to join {goal['name']}.",
+        )
+
+    return {
+        "id": invite["id"],
+        "goal_id": invite["goal_id"],
+        "goal_name": goal["name"],
+        "invited_by_name": requester["display_name"],
+        "created_at": invite["created_at"],
+    }
+
+
+@router.get("/households/{household_id}/goal-invites", response_model=list[GoalInviteOut])
+async def list_my_goal_invites(household_id: UUID, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn:
+        requester = await _assert_member(conn, household_id, uid)
+
+        rows = await conn.fetch(
+            "select gi.id, gi.goal_id, g.name as goal_name, m.display_name as invited_by_name, gi.created_at "
+            "from goal_invites gi "
+            "join goals g on g.id = gi.goal_id "
+            "join members m on m.id = gi.invited_by "
+            "where gi.member_id = $1 and g.household_id = $2 "
+            "order by gi.created_at desc",
+            requester["id"], household_id,
+        )
+        return [dict(r) for r in rows]
+
+
+@router.post("/goal-invites/{invite_id}/accept", response_model=GoalOut)
+async def accept_goal_invite(invite_id: UUID, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn, conn.transaction():
+        invite = await conn.fetchrow("select * from goal_invites where id = $1", invite_id)
+        if not invite:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Invite not found")
+
+        goal = await conn.fetchrow("select * from goals where id = $1", invite["goal_id"])
+        requester = await _assert_member(conn, goal["household_id"], uid)
+
+        if str(invite["member_id"]) != str(requester["id"]):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This invite isn't yours")
+
+        participant_rows = await conn.fetch(
+            "select member_id from goal_participants where goal_id = $1", goal["id"]
+        )
+        participant_ids = [r["member_id"] for r in participant_rows] + [requester["id"]]
+
+        contribution_rows = await conn.fetch(
+            "select member_id, amount from goal_contributions where goal_id = $1", goal["id"]
+        )
+        contributed_by_member = {}
+        for row in contribution_rows:
+            contributed_by_member[row["member_id"]] = (
+                contributed_by_member.get(row["member_id"], Decimal("0")) + row["amount"]
+            )
+
+        shares = split_amount(goal["target_amount"], participant_ids, contributed_by_member)
+        for member_id, share_amount in shares.items():
+            await conn.execute(
+                "insert into goal_participants (goal_id, member_id, share_amount) values ($1, $2, $3) "
+                "on conflict (goal_id, member_id) do update set share_amount = excluded.share_amount",
+                goal["id"], member_id, share_amount,
+            )
+
+        await conn.execute("delete from goal_invites where id = $1", invite_id)
+
+        other_ids = [pid for pid in participant_ids if str(pid) != str(requester["id"])]
+        tokens = []
+        if other_ids:
+            token_rows = await conn.fetch(
+                "select token from device_tokens where member_id = any($1::uuid[])", other_ids
+            )
+            tokens = [r["token"] for r in token_rows]
+
+        goal_out = await _fetch_goal_out(conn, goal["id"])
+
+    if tokens:
+        await push.send_push_notification(
+            tokens,
+            goal["name"],
+            f"{requester['display_name']} joined {goal['name']}.",
+        )
+
+    return goal_out
+
+
+@router.post("/goal-invites/{invite_id}/decline", status_code=204)
+async def decline_goal_invite(invite_id: UUID, uid: str = Depends(get_current_user)):
+    async with get_pool().acquire() as conn, conn.transaction():
+        invite = await conn.fetchrow("select * from goal_invites where id = $1", invite_id)
+        if not invite:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Invite not found")
+
+        goal = await conn.fetchrow("select household_id from goals where id = $1", invite["goal_id"])
+        requester = await _assert_member(conn, goal["household_id"], uid)
+
+        if str(invite["member_id"]) != str(requester["id"]):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This invite isn't yours")
+
+        await conn.execute("delete from goal_invites where id = $1", invite_id)
+
 
 
 @router.delete("/goals/{goal_id}", status_code=204)
